@@ -1,7 +1,8 @@
 # kremvax.el: design of the first version
 
 Date: 2026-12-18. Status: designed, with the decisions in section 8
-taken as recommended. Nothing is built yet.
+taken as recommended. Phases 1 to 6 of section 5 are built; People and
+the release are still to come.
 
 `kremvax.el` is an Emacs client for Kremvax. It runs the `kremvax`
 command with `--json` and draws what it prints. It has no Nostr code
@@ -32,8 +33,9 @@ repository (Kremvax 0.1.0-alpha.8 or later).
   mode. Each acts on a post id, so you never type a name.
 - **One process per action.** Reading runs `kremvax` synchronously
   (about 0.1 s for a 700-thread group in a debug build). `sync` and
-  `browse --scan` run in the background, with `Kremvax[sync]` in the
-  mode line, and reading still works while they run.
+  `browse --scan` run in the background, one at a time, with
+  `Kremvax[sync]` or `Kremvax[scan]` in the mode line, and reading
+  still works while they run.
 - **Errors by kind,** each with its own way out: no identity offers to
   make one, a name two people use offers both keys to choose from, and
   so on.
@@ -223,20 +225,63 @@ Decided 2026-12-18, when building phase 5:
 ```text
 Groups on your relays · last 30 days · scanned 12:10
 
- ▸ alt                     1 group      2 threads      7 posts
- ▾ comp                   10 groups    30 threads    210 posts
-   ▸ comp.lang             3 groups    14 threads    100 posts
-     comp.os.plan9         subscribed   4 threads     19 posts  6 people  2d
- ▸ test                    1 group    702 threads    866 posts
- ▸ Other clients           2 groups
+   alt.folklore.computers                    2 threads   17 posts   17 people  13m
+ ▾ comp                         12 groups   26 threads  158 posts  115 people  1m
+     comp.editors                             1 thread    4 posts    4 people  19m
+   ▾ comp.lang                   7 groups   18 threads  112 posts   80 people  1m
+       comp.lang.awk                          1 thread    6 posts    6 people  3m
+       comp.lang.lisp                       11 threads   70 posts   51 people  1m  subscribed
+       …
+   ▸ comp.os                     2 groups    5 threads   29 posts   27 people  4m
+ ▸ sci                           3 groups    3 threads   13 posts   13 people  4m
+   test.kremvax                            702 threads  856 posts  855 people  1m
+ ▸ Other clients                 3 groups
 ```
 
-From `browse`, which reads only the local store. The first time you
-open Browse in a session it runs `browse --scan` in the background,
-then redraws. `TAB` folds and unfolds a branch, `RET` looks into a
-group (its threads, without subscribing), `u` subscribes, `S` scans
-again, and `C-u S` scans only the branch at point (`browse PREFIX
---scan`).
+From `browse`, which reads only the local store. Each line counts the
+threads and posts of the last 30 days (`recent_threads` and
+`recent_posts` of `total`), then everyone who has posted there
+(`people`, of every post stored), and how long ago the last post was. A branch, marked `▸`, or `▾` when unfolded,
+says how many groups it holds and counts them all. A name that is only
+a branch with one name under it is skipped, as the CLI and the GUI
+skip it, so `alt` and `alt.folklore` don't show. Branches start
+folded, and so does "Other clients": the groups with posts only from
+other Nostr clients, such as hashtag groups.
+
+The first time you open Browse in a session, for each home, it runs
+`browse --scan` in the background, with `[scan]` in the mode line and
+"scanning..." in the header line, then every Kremvax buffer redraws.
+A scan of a branch prints only that branch, so Browse reads `browse`
+again after any scan. Unlike the GUI, looking into a group doesn't
+scan it first; `C-u S` on its line does.
+
+| Key | Does |
+|---|---|
+| `TAB` | Fold or unfold the branch on this line |
+| `RET`, `SPC` | Look into the group on this line: its threads, without subscribing. On a line that is only a branch, fold or unfold it |
+| `n`, `p` | Next, previous line |
+| `u` | Subscribe to the group on this line, or unsubscribe (asks) |
+| `S` | Scan your relays again |
+| `C-u S` | Scan only the branch or group on this line (`browse PREFIX --scan`) |
+| `g`, `?` | As in groups |
+| `q` | Back |
+
+A thread list opened from Browse goes back to Browse with `q`.
+
+Decided 2026-12-18, when building phase 6:
+
+1. **The lines.** The sketch put `subscribed` in the column where a
+   branch counts its groups, and showed every level of a branch.
+   **Decided:** as the CLI and the GUI draw them. A branch with one
+   name under it is skipped. `subscribed` goes at the end of the line,
+   so that a branch that is a group too, such as `comp.lang`, can say
+   it, and every line shows its people and age.
+2. **Posts the reading mode hides.** Kremvax counts them among every
+   post stored, while Browse counts the last 30 days, so a line could
+   say "76 posts … 77 hidden"; and until you trust anyone, collapse
+   hides nearly every post. **Decided:** left out of Browse. A group's
+   thread list shows what is hidden once you look in, and the groups
+   buffer keeps its count. The GUI shows them, as a badge.
 
 ### People
 
@@ -262,14 +307,18 @@ signals an error with the exit code and the first line of standard
 error.
 
 **`kremvax--run-async`** does the same with `make-process` and a
-callback, for `sync` and `browse --scan`. One sync runs at a time;
-`g` during a sync says so. While it runs, the Kremvax buffers show
-`Kremvax[sync]` in the mode line (`mode-line-process`). When it ends,
+callback, for `sync` and `browse --scan`. One of them runs at a time:
+`g` during a sync says so, and a sync or a scan asked for while the
+other runs, or a sync after posting, waits for it to end. While one
+runs, the Kremvax buffers show `Kremvax[sync]` or `Kremvax[scan]` in
+the mode line (`mode-line-process`). When a sync ends,
 the echo area says what happened ("Synced: 12 new posts, 1 sent", or
 which relays weren't reached), the full report goes to `*kremvax sync*`
 (each relay, and anything not sent), and the open Kremvax buffers
-redraw. Reading while a sync runs is safe: reads made during a `browse
---scan` all succeeded.
+redraw. When a scan ends, the echo area says how many new posts or
+profiles it stored, and names each relay that wasn't reached, with its
+problem. Reading while a sync runs is safe: reads made during a
+`browse --scan` all succeeded.
 
 Errors, by kind:
 
@@ -312,7 +361,7 @@ as a format string.
 | `kremvax-sync-after-post` | t | Sync after sending a post, or deleting one |
 | `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
 | `kremvax-indent` | 2 | Columns per level in a thread |
-| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header` |
+| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed` |
 
 `--home` is used rather than `setenv`, so Emacs's own environment is
 left alone.
@@ -370,6 +419,11 @@ the r/emacs invitation much easier to accept.
 (ERT tests, the stand-in `kremvax` and its recorded JSON), `docs/`
 (this design and the walkthroughs), `README.md`, `LICENSE`, and later
 `.github/workflows/`.
+
+Decided 2026-12-18, when building phase 6: `kremvax.el` stays one file
+through the release, though it is already past 2,000 lines. It keeps
+decision 5's "a single file anyone can read before forking". This is
+revisited only if the file grows much larger.
 
 ## 8. Decisions
 

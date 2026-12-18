@@ -112,6 +112,9 @@ next sync."
 (defface kremvax-header '((t :inherit font-lock-keyword-face))
   "Face for the names of a draft's headers: Group and Subject.")
 
+(defface kremvax-subscribed '((t :inherit success))
+  "Face for \"subscribed\" on the groups you follow, in Browse.")
+
 (defconst kremvax-minimum-version "0.1.0-alpha.8"
   "The first Kremvax release this package works with.")
 
@@ -393,16 +396,29 @@ with the error if it failed."
       (let ((npub (alist-get 'npub kremvax--profile)))
         (and npub (kremvax--short-npub npub)))))
 
-;;;; Syncing
+;;;; Syncing and scanning
+
+;; One command runs in the background at a time: a sync, or a scan
+;; for Browse.  One asked for meanwhile waits for it to end.
 
 (defvar kremvax--sync-process nil
   "The `kremvax sync' running in the background, if any.")
 
 (defvar kremvax--sync-again nil
-  "Whether to sync again when the running sync ends.")
+  "Whether to sync when the command running in the background ends.")
 
 (defvar kremvax--sync-status nil
   "How the last sync of this session went, for header lines.")
+
+(defvar kremvax--scan-process nil
+  "The `kremvax browse --scan' running in the background, if any.")
+
+(defvar kremvax--scans-waiting nil
+  "The scans to run when the command running in the background ends.
+Each is the name of a branch to scan, or nil to scan everything.")
+
+(defvar kremvax--scan-status nil
+  "How the last scan of this session went, for the header line of Browse.")
 
 (defvar-local kremvax--refresh nil
   "The function that redraws this Kremvax buffer from the local store.")
@@ -411,25 +427,45 @@ with the error if it failed."
   "Whether a sync is running."
   (process-live-p kremvax--sync-process))
 
+(defun kremvax--scanning-p ()
+  "Whether a scan is running."
+  (process-live-p kremvax--scan-process))
+
+(defun kremvax--busy-p ()
+  "Whether a sync or a scan is running."
+  (or (kremvax--syncing-p) (kremvax--scanning-p)))
+
 (defun kremvax--mode-line ()
   "Return the text for the mode line of a Kremvax buffer, after its mode."
-  (if (kremvax--syncing-p) "[sync]" ""))
+  (cond ((kremvax--syncing-p) "[sync]")
+        ((kremvax--scanning-p) "[scan]")
+        (t "")))
+
+(defun kremvax--sync-start ()
+  "Start a sync in the background."
+  (setq kremvax--sync-process
+        (kremvax--run-async '("sync") #'kremvax--sync-done #'kremvax--sync-failed))
+  (force-mode-line-update t))
 
 (defun kremvax-sync (&optional note)
   "Send what you wrote and fetch new posts, in the background.
-The Kremvax buffers redraw when it ends.  NOTE, from a program, is
-said in place of \"Syncing...\"."
+The Kremvax buffers redraw when it ends.  If a scan is running, the
+sync starts when it ends.  NOTE, from a program, is said in place of
+\"Syncing...\"."
   (interactive)
   (kremvax--check-version)
-  (if (kremvax--syncing-p)
-      (if (not note)
-          (message "Kremvax is already syncing")
-        (setq kremvax--sync-again t)
-        (message "%s; that starts when the sync running now ends" note))
-    (setq kremvax--sync-process
-          (kremvax--run-async '("sync") #'kremvax--sync-done #'kremvax--sync-failed))
-    (force-mode-line-update t)
-    (message "%s" (or note "Syncing..."))))
+  (cond
+   ((and (kremvax--syncing-p) (not note))
+    (message "Kremvax is already syncing"))
+   ((kremvax--busy-p)
+    (setq kremvax--sync-again t)
+    (if note
+        (message "%s; that starts when the %s running now ends"
+                 note (if (kremvax--syncing-p) "sync" "scan"))
+      (message "Kremvax is scanning; the sync starts when the scan ends")))
+   (t
+    (kremvax--sync-start)
+    (message "%s" (or note "Syncing...")))))
 
 (defun kremvax--sync-summary (report)
   "One line about the sync REPORT, for the echo area."
@@ -480,12 +516,16 @@ said in place of \"Syncing...\"."
       (set-buffer-modified-p nil)
       (goto-char (point-min)))))
 
-(defun kremvax--sync-ended ()
-  "Update the mode lines, and sync again if asked to meanwhile."
+(defun kremvax--background-ended ()
+  "Update the mode lines, and start the command waiting, if any.
+A sync goes before the scans.  It starts quietly, so that the echo
+area still says how the command that ended went."
   (force-mode-line-update t)
-  (when kremvax--sync-again
-    (setq kremvax--sync-again nil)
-    (kremvax-sync)))
+  (cond (kremvax--sync-again
+         (setq kremvax--sync-again nil)
+         (kremvax--sync-start))
+        (kremvax--scans-waiting
+         (kremvax--scan-start (pop kremvax--scans-waiting)))))
 
 (defun kremvax--sync-done (report)
   "Tell what happened in the sync REPORT, and redraw the Kremvax buffers."
@@ -493,7 +533,7 @@ said in place of \"Syncing...\"."
   (kremvax--write-sync-details (alist-get 'relays report) (alist-get 'unsent report))
   (kremvax--refresh-all)
   (message "%s" (kremvax--sync-summary report))
-  (kremvax--sync-ended))
+  (kremvax--background-ended))
 
 (defun kremvax--sync-failed (err)
   "Show the error ERR that ended a sync."
@@ -501,7 +541,74 @@ said in place of \"Syncing...\"."
   (when (equal (kremvax--error-kind err) "unreached")
     (kremvax--write-sync-details (alist-get 'relays (kremvax--error-data err)) nil))
   (message "Sync failed: %s" (kremvax--describe-error err))
-  (kremvax--sync-ended))
+  (kremvax--background-ended))
+
+(defun kremvax--scan-what (prefix)
+  "The scope of a scan of PREFIX, in words, or of everything if nil."
+  (if prefix
+      (concat "your relays for " (kremvax--clean-line prefix))
+    "your relays"))
+
+(defun kremvax--scan-start (prefix)
+  "Start a scan of PREFIX in the background, or of everything if nil."
+  (setq kremvax--scan-process
+        (kremvax--run-async (append '("browse") (and prefix (list prefix)) '("--scan"))
+                            (lambda (result) (kremvax--scan-done prefix result))
+                            (lambda (err) (kremvax--scan-failed prefix err))))
+  (process-put kremvax--scan-process 'kremvax-prefix prefix)
+  (force-mode-line-update t))
+
+(defun kremvax--scan (prefix)
+  "Scan your relays in the background for PREFIX, or for every group if nil.
+If a sync or another scan is running, the scan starts when it ends."
+  (cond
+   ((and (kremvax--scanning-p)
+         (equal prefix (process-get kremvax--scan-process 'kremvax-prefix)))
+    (message "Kremvax is already scanning %s" (kremvax--scan-what prefix)))
+   ((kremvax--busy-p)
+    (unless (member prefix kremvax--scans-waiting)
+      (setq kremvax--scans-waiting (append kremvax--scans-waiting (list prefix))))
+    (force-mode-line-update t)
+    (message "Scanning %s when the %s running now ends"
+             (kremvax--scan-what prefix) (if (kremvax--syncing-p) "sync" "scan")))
+   (t
+    (kremvax--scan-start prefix)
+    (message "Scanning %s..." (kremvax--scan-what prefix)))))
+
+(defun kremvax--scan-summary (prefix scan)
+  "One line about SCAN, the report of a scan of PREFIX, for the echo area."
+  (let* ((relays (alist-get 'relays scan))
+         (new (seq-reduce (lambda (sum relay) (+ sum (or (alist-get 'new relay) 0)))
+                          relays 0))
+         (unreached (seq-count (lambda (relay) (not (alist-get 'connected relay)))
+                               relays)))
+    (concat "Scanned " (kremvax--scan-what prefix) ": "
+            (pcase new
+              (0 "nothing new")
+              (1 "1 new post or profile")
+              (_ (format "%d new posts or profiles" new)))
+            (if (> unreached 0)
+                (format "; %s not reached: %s" (kremvax--count unreached "relay")
+                        (kremvax--relay-problems relays))
+              ""))))
+
+(defun kremvax--scan-done (prefix report)
+  "Tell how the scan of PREFIX went, from REPORT, and redraw every buffer.
+REPORT is what `kremvax browse --scan' printed."
+  (setq kremvax--scan-status (format-time-string "scanned %H:%M"))
+  (kremvax--refresh-all)
+  (message "%s" (kremvax--scan-summary prefix (alist-get 'scan report)))
+  (kremvax--background-ended))
+
+(defun kremvax--scan-failed (_prefix err)
+  "Show the error ERR that ended a scan."
+  (setq kremvax--scan-status (format-time-string "scan failed %H:%M"))
+  (let ((browse (get-buffer "*kremvax browse*")))
+    (when browse
+      (with-current-buffer browse
+        (kremvax--browse-render))))
+  (message "Scan failed: %s" (kremvax--describe-error err))
+  (kremvax--background-ended))
 
 (defun kremvax-sync-details ()
   "Show what the last sync did: each relay, and anything not sent."
@@ -617,6 +724,7 @@ Return nil, and stay, if there is none."
   "u" #'kremvax-unsubscribe
   "U" #'kremvax-subscribe
   "j" #'kremvax-threads
+  "B" #'kremvax-browse
   "a" #'kremvax-post
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync)
@@ -625,6 +733,7 @@ Return nil, and stay, if there is none."
   "Major mode for Kremvax's groups buffer, the groups you follow.
 Each line is a group, with the number of posts you haven't read.
 \\<kremvax-groups-mode-map>\\[kremvax-post] starts a new thread in the group on this line.
+\\[kremvax-browse] browses every group seen on your relays, to find more.
 
 \\{kremvax-groups-mode-map}"
   :interactive nil
@@ -888,6 +997,10 @@ redraws in the new mode."
 They are `strangers', the threads started by people you don't know,
 and `muted', the threads you muted.")
 
+(defvar-local kremvax--return-to nil
+  "The Browse buffer, if this thread list was opened from it.
+Quitting the thread list goes back there rather than to the groups.")
+
 (defvar-keymap kremvax-threads-mode-map
   :doc "Keys in a Kremvax thread list."
   "RET" #'kremvax-threads-open
@@ -1045,13 +1158,15 @@ Interactively, read its name, completing from the groups seen so far."
   (kremvax--with-errors
     (kremvax--check-version)
     (let* ((name (format "*kremvax: %s*" (kremvax--clean-line group)))
+           (from (and (derived-mode-p 'kremvax-browse-mode) (current-buffer)))
            (old (get-buffer name))
            (buffer (get-buffer-create name)))
       (condition-case err
           (with-current-buffer buffer
             (unless (derived-mode-p 'kremvax-threads-mode)
               (kremvax-threads-mode))
-            (setq kremvax--group group)
+            (setq kremvax--group group
+                  kremvax--return-to from)
             (kremvax--threads-draw)
             (unless old
               (goto-char (point-min))
@@ -1115,12 +1230,15 @@ Interactively, read its name, completing from the groups seen so far."
     (kremvax-subscribe kremvax--group)))
 
 (defun kremvax-threads-quit ()
-  "Close this thread list and go back to the groups, as Gnus does."
+  "Close this thread list and go back to the groups, as Gnus does.
+A thread list opened from Browse goes back to Browse."
   (interactive nil kremvax-threads-mode)
-  (quit-window t)
-  (let ((groups (get-buffer "*kremvax*")))
-    (when groups
-      (switch-to-buffer groups))))
+  (let ((back (if (buffer-live-p kremvax--return-to)
+                  kremvax--return-to
+                (get-buffer "*kremvax*"))))
+    (quit-window t)
+    (when back
+      (switch-to-buffer back))))
 
 ;;;; A thread
 
@@ -2118,6 +2236,327 @@ Copies may survive on relays that don't honor the request."
           (kremvax-sync "Deleted your post; syncing to ask your relays to delete it")
         (message "Deleted your post here; your relays are asked to delete it at the next sync (%s)"
                  (kremvax--global-sync-key))))))
+
+;;;; Browse
+
+(defvar kremvax--scanned-homes nil
+  "The homes whose groups Browse has scanned for in this session.
+Each is a name from `kremvax--home-name', which is nil for the usual
+home.  Browse scans the first time it opens for a home.")
+
+(defvar-local kremvax--browse nil
+  "What `kremvax browse' printed, for the Browse buffer.")
+
+(defvar-local kremvax--browse-open nil
+  "The branches unfolded in Browse, by name.
+The symbol `other' stands for the groups of other Nostr clients.")
+
+(defvar-keymap kremvax-browse-mode-map
+  :doc "Keys in Kremvax's Browse buffer."
+  "RET" #'kremvax-browse-open
+  "SPC" #'kremvax-browse-open
+  "TAB" #'kremvax-browse-toggle
+  "n" #'kremvax-browse-next
+  "p" #'kremvax-browse-previous
+  "u" #'kremvax-browse-toggle-subscription
+  "S" #'kremvax-browse-scan
+  "g" #'kremvax-sync
+  "q" #'kremvax-browse-quit)
+
+(define-derived-mode kremvax-browse-mode special-mode "Kremvax Browse"
+  "Major mode for Kremvax's Browse buffer: every group seen on your relays.
+Groups are a tree of names, such as comp, comp.lang and comp.lang.lisp.
+A branch, marked ▸, or ▾ when it is unfolded, has groups under it, and
+its counts include theirs.  Each line counts the threads and posts of
+the last 30 days, then everyone who has posted there, and says how long
+ago the last post was, and subscribed for the groups you follow.  The
+groups with posts only from other Nostr clients are folded at the end.
+
+\\<kremvax-browse-mode-map>\\[kremvax-browse-toggle] folds and unfolds the branch on this line.  RET looks into the
+group on this line, its threads, without subscribing, and \\[kremvax-browse-toggle-subscription] subscribes
+to it, or unsubscribes.
+
+Browse shows what is stored here.  The first time it opens in a
+session, it scans your relays for groups, in the background; reading
+works meanwhile.  \\[kremvax-browse-scan] scans again, and with a prefix argument, \\[universal-argument] \\[kremvax-browse-scan], only
+the branch or group on this line.
+
+\\{kremvax-browse-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--browse-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--browse-draw)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--browse-header)))
+  (setq truncate-lines t))
+
+(defun kremvax--browse-header ()
+  "The header line of Browse."
+  (let ((days (alist-get 'recent_days kremvax--browse))
+        (prefix (and (kremvax--scanning-p)
+                     (process-get kremvax--scan-process 'kremvax-prefix))))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list "Groups on your relays"
+                          (and days (concat "last " (kremvax--count days "day")))
+                          (cond (prefix
+                                 (format "scanning %s..." (kremvax--clean-line prefix)))
+                                ((kremvax--scanning-p) "scanning...")
+                                (kremvax--scans-waiting "scan waiting for the sync")
+                                (kremvax--scan-status)
+                                (t "not scanned yet"))))
+              " · ")))))
+
+(defun kremvax--browse-compact (node)
+  "NODE, or the name under it to show in its place.
+A name that is only a branch, with one name under it, adds nothing:
+rec, rec.music and rec.music.bach show as rec.music.bach alone, as
+Kremvax shows them."
+  (let ((children (alist-get 'children node)))
+    (if (and (null (alist-get 'own node)) (= (length children) 1))
+        (kremvax--browse-compact (elt children 0))
+      node)))
+
+(defun kremvax--browse-rows (nodes depth other &optional all)
+  "The lines of Browse for NODES at DEPTH, each as (NODE DEPTH OTHER).
+OTHER is non-nil for the groups of other Nostr clients.  The names
+under a folded branch are left out, unless ALL."
+  (seq-mapcat (lambda (node)
+                (let ((node (kremvax--browse-compact node)))
+                  (cons (list node depth other)
+                        (and (or all (member (alist-get 'group node) kremvax--browse-open))
+                             (kremvax--browse-rows (alist-get 'children node)
+                                                   (1+ depth) other all)))))
+              nodes))
+
+(defun kremvax--people (n)
+  "N people, or 1 person."
+  (if (= n 1) "1 person" (format "%d people" n)))
+
+(defun kremvax--browse-cells (node now)
+  "The counts on NODE's line in Browse, as a list of strings.
+They are its groups, if it is a branch, then its threads and posts in
+the last days, its people, and its age, counted back from NOW."
+  (let ((total (alist-get 'total node))
+        (children (alist-get 'children node)))
+    (list (if (seq-empty-p children) "" (kremvax--count (alist-get 'groups node) "group"))
+          (kremvax--count (or (alist-get 'recent_threads total) 0) "thread")
+          (kremvax--count (or (alist-get 'recent_posts total) 0) "post")
+          (kremvax--people (or (alist-get 'people total) 0))
+          (let ((last (alist-get 'last_post_at total)))
+            (if last (kremvax--age last now) "")))))
+
+(defun kremvax--browse-columns (name cells widths)
+  "NAME, with its indent and mark, and CELLS, its counts, in columns.
+WIDTHS are the widths of the columns, NAME's first.  Each cell is
+lined up on the right of its column but the last, the age, and spaces
+at the end go."
+  (string-trim-right
+   (concat (truncate-string-to-width name (car widths) nil ?\s "…")
+           (mapconcat (lambda (cell)
+                        (concat "  " (if (cdr cell)
+                                         (string-pad (car cell) (cdr cell) nil t)
+                                       (car cell))))
+                      (seq-mapn #'cons cells (append (cdr widths) '(nil)))
+                      ""))))
+
+(defun kremvax--browse-line (row widths now)
+  "The line for ROW in Browse, an item from `kremvax--browse-rows'.
+WIDTHS are the widths of the columns, from `kremvax--browse-widths',
+and NOW is the time to count ages back from."
+  (pcase-let* ((`(,node ,depth ,other) row)
+               (name (alist-get 'group node))
+               (branch (not (seq-empty-p (alist-get 'children node))))
+               (group (and (alist-get 'own node) name)))
+    (propertize
+     (concat " "
+             (kremvax--browse-columns
+              (concat (make-string (* 2 depth) ?\s)
+                      (cond ((not branch) " ")
+                            ((member name kremvax--browse-open) "▾")
+                            (t "▸"))
+                      " "
+                      (kremvax--clean-line name))
+              (kremvax--browse-cells node now)
+              widths)
+             (if (and group (seq-contains-p (alist-get 'subscribed kremvax--browse) group))
+                 (propertize "  subscribed" 'face 'kremvax-subscribed)
+               "")
+             "\n")
+     'kremvax-browse-line (if other (cons 'other name) name)
+     'kremvax-browse-name name
+     'kremvax-browse-branch (and branch name)
+     'kremvax-group group)))
+
+(defun kremvax--browse-widths (rows others now)
+  "The widths of the columns of Browse, wide enough for every name.
+ROWS are all the lines, from `kremvax--browse-rows', folded or not,
+and OTHERS the count of the other clients' groups.  The widths are
+those of the name, then of each count but the age.  NOW is the time
+to count ages back from."
+  (let ((cells (append (and (> others 0) (list (list (kremvax--count others "group") "" "" "")))
+                       (mapcar (lambda (row) (butlast (kremvax--browse-cells (car row) now)))
+                               rows))))
+    (cons (min 44 (seq-reduce (lambda (width row)
+                                (max width (+ (* 2 (nth 1 row)) 2
+                                              (string-width (kremvax--clean-line
+                                                             (alist-get 'group (car row)))))))
+                              rows (if (> others 0) (length "▸ Other clients") 0)))
+          (and cells
+               (apply #'seq-mapn (lambda (&rest column)
+                                   (apply #'max (mapcar #'string-width column)))
+                      cells)))))
+
+(defun kremvax--browse-render ()
+  "Draw Browse again from what `kremvax browse' printed."
+  (let* ((groups (alist-get 'groups kremvax--browse))
+         (others (alist-get 'other_clients kremvax--browse))
+         (count (seq-reduce (lambda (sum node) (+ sum (or (alist-get 'groups node) 0)))
+                            others 0))
+         (open (memq 'other kremvax--browse-open))
+         (now (float-time))
+         (widths (kremvax--browse-widths
+                  (append (kremvax--browse-rows groups 0 nil t)
+                          (kremvax--browse-rows others 1 t t))
+                  count now)))
+    (kremvax--redraw
+     'kremvax-browse-line
+     (lambda ()
+       (if (and (seq-empty-p groups) (seq-empty-p others))
+           (insert "\n"
+                   (if (or (kremvax--scanning-p) kremvax--scans-waiting)
+                       "Looking for groups on your relays..."
+                     (substitute-command-keys
+                      "No groups seen yet.  \\<kremvax-browse-mode-map>\\[kremvax-browse-scan] scans your relays for some."))
+                   "\n")
+         (dolist (row (kremvax--browse-rows groups 0 nil))
+           (insert (kremvax--browse-line row widths now)))
+         (when (> count 0)
+           (insert (propertize
+                    (concat " "
+                            (kremvax--browse-columns
+                             (concat (if open "▾" "▸") " Other clients")
+                             (list (kremvax--count count "group"))
+                             widths)
+                            "\n")
+                    'kremvax-browse-line 'other
+                    'kremvax-browse-branch 'other
+                    'help-echo "Groups with posts only from other Nostr clients"))
+           (when open
+             (insert (propertize "   Groups with posts only from other Nostr clients:\n"
+                                 'face 'kremvax-hidden))
+             (dolist (row (kremvax--browse-rows others 1 t))
+               (insert (kremvax--browse-line row widths now))))))))))
+
+(defun kremvax--browse-draw ()
+  "Redraw Browse from the local store."
+  (setq kremvax--browse (kremvax--run "browse"))
+  (kremvax--browse-render))
+
+;;;###autoload
+(defun kremvax-browse ()
+  "Browse every group seen on your relays, to look into them or subscribe.
+Show what is stored here at once.  The first time in a session, also
+scan your relays for groups, in the background, and redraw when the
+scan ends."
+  (interactive)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((home (kremvax--home-name))
+           (old (get-buffer "*kremvax browse*"))
+           (buffer (get-buffer-create "*kremvax browse*")))
+      (condition-case err
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'kremvax-browse-mode)
+              (kremvax-browse-mode))
+            (kremvax--browse-draw)
+            (unless old
+              (goto-char (point-min))))
+        (error
+         (unless old
+           (kill-buffer buffer))
+         (signal (car err) (cdr err))))
+      (pop-to-buffer-same-window buffer)
+      (unless (member home kremvax--scanned-homes)
+        (push home kremvax--scanned-homes)
+        (kremvax--scan nil)
+        (with-current-buffer buffer
+          (kremvax--browse-render))))))
+
+(defun kremvax-browse-toggle ()
+  "Fold or unfold the branch on this line: the groups under it."
+  (interactive nil kremvax-browse-mode)
+  (let ((branch (get-text-property (line-beginning-position) 'kremvax-browse-branch))
+        (name (get-text-property (line-beginning-position) 'kremvax-browse-name)))
+    (cond
+     (branch
+      (setq kremvax--browse-open (if (member branch kremvax--browse-open)
+                                     (remove branch kremvax--browse-open)
+                                   (cons branch kremvax--browse-open)))
+      (kremvax--browse-render))
+     (name (user-error "No groups under %s" (kremvax--clean-line name)))
+     (t (user-error "No group on this line")))))
+
+(defun kremvax-browse-open ()
+  "Look into the group on this line, without subscribing.
+On a line that is only a branch, fold or unfold it."
+  (interactive nil kremvax-browse-mode)
+  (let ((group (kremvax--group-at-point)))
+    (if group
+        (kremvax-threads group)
+      (kremvax-browse-toggle))))
+
+(defun kremvax-browse-next ()
+  "Go to the next line of Browse."
+  (interactive nil kremvax-browse-mode)
+  (unless (kremvax--next-line-where 'kremvax-browse-line 1)
+    (message "No more groups")))
+
+(defun kremvax-browse-previous ()
+  "Go to the previous line of Browse."
+  (interactive nil kremvax-browse-mode)
+  (unless (kremvax--next-line-where 'kremvax-browse-line -1)
+    (message "No earlier groups")))
+
+(defun kremvax-browse-toggle-subscription ()
+  "Subscribe to the group on this line, or unsubscribe from it.
+Subscribing syncs to fetch the group's posts; unsubscribing asks first."
+  (interactive nil kremvax-browse-mode)
+  (let ((group (kremvax--group-at-point))
+        (name (get-text-property (line-beginning-position) 'kremvax-browse-name)))
+    (cond
+     ((and group (member group (append (alist-get 'subscribed kremvax--browse) nil)))
+      (kremvax-unsubscribe group))
+     (group (kremvax-subscribe group))
+     (name (user-error (substitute-command-keys
+                        "%s is a branch, not a group: \\<kremvax-browse-mode-map>\\[kremvax-browse-toggle] shows the groups under it")
+                       (kremvax--clean-line name)))
+     (t (user-error "No group on this line")))))
+
+(defun kremvax-browse-scan (&optional branch)
+  "Scan your relays for groups and posts, in the background.
+With a prefix argument, scan only BRANCH, the branch or group on this
+line, and the groups under it.  Browse redraws when the scan ends, and
+reading works meanwhile."
+  (interactive (list (and current-prefix-arg
+                          (or (get-text-property (line-beginning-position)
+                                                 'kremvax-browse-name)
+                              (user-error "No group or branch on this line to scan"))))
+               kremvax-browse-mode)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (kremvax--scan branch)
+    (let ((browse (get-buffer "*kremvax browse*")))
+      (when browse
+        (with-current-buffer browse
+          (kremvax--browse-render))))))
+
+(defun kremvax-browse-quit ()
+  "Put Browse away and go back."
+  (interactive nil kremvax-browse-mode)
+  (quit-window))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here

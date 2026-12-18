@@ -34,3 +34,4 @@ were written.
 | 2026-12-18 | [Reading a thread](2026-12-18-reading.md): phase 3, new posts, folded strangers and muted posts, moving around, `SPC` through everything | Phase 3, on top of `8a04c74`; Kremvax v0.1.0-alpha.8 |
 | 2026-12-18 | [Trust and mute](2026-12-18-trust.md): phase 4, `t`, `x`, `m` and `M` from a thread list and a thread, the namesake warning, redrawing in place | Phase 4, on top of `0cb97d2`; Kremvax v0.1.0-alpha.8 |
 | 2026-12-18 | [Writing](2026-12-18-writing.md): phase 5, new threads and replies, the draft buffer, `not sent yet`, deleting your own post | Phase 5, on top of `928aea0`; Kremvax v0.1.0-alpha.8 |
+| 2026-12-18 | [Browse](2026-12-18-browse.md): phase 6, the tree of groups, scanning in the background, looking into a group, subscribing, relays that aren't reached | Phase 6, on top of `3ceced1`; Kremvax v0.1.0-alpha.8 |

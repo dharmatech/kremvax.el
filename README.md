@@ -6,9 +6,9 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Early alpha.** Five of the eight phases of the first version are
+**Early alpha.** Six of the eight phases of the first version are
 done: the groups you follow, a group's threads, reading a thread,
-trusting and muting from Emacs, and writing. Browse and People come
+trusting and muting from Emacs, writing, and Browse. People comes
 next.
 See [the design](docs/design.md).
 
@@ -42,11 +42,16 @@ Kremvax, in Rust.
   `C-c C-k` throws it away. Your post shows at once, says `not sent
   yet` until a sync sends it, and a sync starts as soon as you send.
   `D` deletes a post of yours.
+- **Browse,** with `B`: every group seen on your relays, as a tree of
+  names such as `comp.lang.lisp`, with the threads and posts of the
+  last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
+  a group without subscribing, and `u` subscribes. The first time, it
+  scans your relays in the background, and `S` scans again.
 - **Gnus's keys:** `n` and `p` to what is unread, `^` to a post's
   parent, and `SPC` to read on through every thread with unread posts,
   then on to the next group.
 - **Syncing in the background,** with `g`, when it starts, and after
-  you post.
+  you post. You can go on reading while it syncs or scans.
 
 Press `?` in any Kremvax buffer for its keys; a draft shows its own
 in its header line.

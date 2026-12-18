@@ -65,6 +65,10 @@ and SLEEP how many seconds to wait first."
           (kremvax--sync-process nil)
           (kremvax--sync-again nil)
           (kremvax--sync-status nil)
+          (kremvax--scan-process nil)
+          (kremvax--scans-waiting nil)
+          (kremvax--scan-status nil)
+          (kremvax--scanned-homes nil)
           (text-quoting-style 'grave)
           (process-environment
            (append (list (concat "KREMVAX_STAND_IN=" kremvax-test--dir) "KREMVAX_HOME")
@@ -72,8 +76,9 @@ and SLEEP how many seconds to wait first."
      (make-directory (expand-file-name "replies" kremvax-test--dir))
      (unwind-protect
          (progn ,@body)
-       (when (process-live-p kremvax--sync-process)
-         (delete-process kremvax--sync-process))
+       (dolist (process (list kremvax--sync-process kremvax--scan-process))
+         (when (process-live-p process)
+           (delete-process process)))
        (dolist (name (cons "*kremvax sync*" (seq-filter (lambda (name) (string-prefix-p "*kremvax" name)) (mapcar #'buffer-name (buffer-list)))))
          (when (get-buffer name)
            (kill-buffer name)))
@@ -86,11 +91,15 @@ and SLEEP how many seconds to wait first."
   (kremvax-test--reply "groups" (kremvax-test--json "groups")))
 
 (defun kremvax-test--wait-for-sync ()
-  "Wait for the syncs running, and their sentinels, to end."
+  "Wait for the syncs and scans running, and their sentinels, to end.
+Those waiting for them to end run too."
   (let ((deadline (+ (float-time) 10)))
-    (while (and (or (kremvax--syncing-p)
-                    (and kremvax--sync-process
-                         (buffer-live-p (process-buffer kremvax--sync-process))))
+    (while (and (or (kremvax--busy-p)
+                    kremvax--sync-again
+                    kremvax--scans-waiting
+                    (seq-find (lambda (process)
+                                (and process (buffer-live-p (process-buffer process))))
+                              (list kremvax--sync-process kremvax--scan-process)))
                 (< (float-time) deadline))
       (accept-process-output nil 0.05))))
 
@@ -1751,6 +1760,377 @@ ANSWERS is an error."
     (let ((err (should-error (kremvax-test--asking nil (kremvax-delete-post))
                              :type 'user-error)))
       (should (equal (cadr err) "That post is deleted already")))))
+
+;;;; Browse
+;;
+;; browse-tree.json is Browse after a scan of the samples, in collapse
+;; mode, with comp.lang.lisp subscribed.  comp.lang and sci.math are
+;; groups with groups under them, and asknostr, foodstr and xmr are
+;; the groups of other clients.  browse-subscribed-only.json is the
+;; same home before any scan, and browse-scan.json its first scan.
+;; The stand-in gives `browse --scan' the reply named browse---scan.
+
+(defconst kremvax-test--now 1797622400
+  "A time shortly after the last post in browse-tree.json.")
+
+(defconst kremvax-test--browse-folded
+  '("   alt.folklore.computers                    2 threads   15 posts   15 people  5m"
+    " ▸ comp                         12 groups   26 threads  165 posts  122 people  1m"
+    " ▸ nostr                         2 groups    4 threads   16 posts   16 people  12m"
+    " ▸ rec                           3 groups    4 threads   14 posts   14 people  1m"
+    " ▸ sci                           3 groups    3 threads    9 posts    9 people  now"
+    "   test.kremvax                            703 threads  865 posts  863 people  now"
+    " ▸ Other clients                 3 groups")
+  "Browse drawn from browse-tree.json at `kremvax-test--now', folded.")
+
+(defmacro kremvax-test--at-now (&rest body)
+  "Run BODY with the time at `kremvax-test--now'."
+  (declare (indent 0) (debug t))
+  `(cl-letf (((symbol-function 'float-time) (lambda (&rest _) kremvax-test--now)))
+     ,@body))
+
+(defun kremvax-test--browse (&optional name)
+  "Draw Browse from test/json/NAME.json, or browse-tree.json, and go there."
+  (set-buffer (get-buffer-create "*kremvax browse*"))
+  (kremvax-browse-mode)
+  (setq kremvax--browse (kremvax-test--parse (kremvax-test--json (or name "browse-tree"))))
+  (kremvax-test--at-now
+    (kremvax--browse-render))
+  (goto-char (point-min)))
+
+(defun kremvax-test--browse-find (name)
+  "Go to the line of NAME in Browse."
+  (goto-char (point-min))
+  (let ((match (text-property-search-forward 'kremvax-browse-name name t)))
+    (should match)
+    (goto-char (prop-match-beginning match))))
+
+(defun kremvax-test--browse-names ()
+  "The names on the lines of Browse, and `other' for the Other clients line."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((names nil))
+      (while (not (eobp))
+        (let ((line (get-text-property (point) 'kremvax-browse-line)))
+          (when line
+            (push (if (consp line) (cdr line) line) names)))
+        (forward-line 1))
+      (nreverse names))))
+
+(defun kremvax-test--open-browse ()
+  "Open Browse, with the stand-in answering its commands.
+The first `browse' prints the store before any scan, the scan prints
+the first scan, and every `browse' after it prints browse-tree.json.
+The scan takes 0.3 seconds."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "browse.once" (kremvax-test--json "browse-subscribed-only"))
+  (kremvax-test--reply "browse" (kremvax-test--json "browse-tree"))
+  (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-scan") nil nil 0.3)
+  (kremvax-test--messages (kremvax-browse)))
+
+(ert-deftest kremvax-test-browse-keys ()
+  (should (eq (keymap-lookup kremvax-groups-mode-map "B") #'kremvax-browse))
+  (dolist (key '("RET" "SPC"))
+    (should (eq (keymap-lookup kremvax-browse-mode-map key) #'kremvax-browse-open)))
+  (should (eq (keymap-lookup kremvax-browse-mode-map "TAB") #'kremvax-browse-toggle))
+  (should (eq (keymap-lookup kremvax-browse-mode-map "u") #'kremvax-browse-toggle-subscription))
+  (should (eq (keymap-lookup kremvax-browse-mode-map "S") #'kremvax-browse-scan))
+  (should (eq (keymap-lookup kremvax-browse-mode-map "g") #'kremvax-sync))
+  (should (eq (keymap-lookup kremvax-browse-mode-map "q") #'kremvax-browse-quit))
+  (let ((help (documentation 'kremvax-browse-mode)))
+    (should (string-search "TAB folds and unfolds the branch on this line.  RET looks into" help))
+    (should (string-search "u subscribes" help))
+    (should (string-search "S scans again, and with a prefix argument, C-u S, only" help)))
+  (should (string-search "B browses every group seen on your relays"
+                         (documentation 'kremvax-groups-mode))))
+
+(ert-deftest kremvax-test-browse-tree ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--browse)
+    (should (equal (kremvax-test--lines) kremvax-test--browse-folded))
+    (should (equal (kremvax--browse-header)
+                   " Groups on your relays · last 30 days · not scanned yet"))
+    ;; One name above another adds nothing, as in Kremvax: alt and
+    ;; alt.folklore are left out.
+    (kremvax-test--browse-find "alt.folklore.computers")
+    (should (equal (kremvax--group-at-point) "alt.folklore.computers"))
+    (kremvax-test--browse-find "comp")
+    (should-not (kremvax--group-at-point))))
+
+(ert-deftest kremvax-test-browse-unfold ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--browse)
+    (kremvax-test--browse-find "comp")
+    (kremvax-test--at-now (kremvax-browse-toggle))
+    (should (equal (get-text-property (point) 'kremvax-browse-name) "comp"))
+    (should (equal (seq-take (kremvax-test--lines) 7)
+                   '("   alt.folklore.computers                    2 threads   15 posts   15 people  5m"
+                     " ▾ comp                         12 groups   26 threads  165 posts  122 people  1m"
+                     "     comp.editors                             1 thread    7 posts    7 people  25m"
+                     "     comp.emacs                               1 thread    4 posts    4 people  14m"
+                     "   ▸ comp.lang                   7 groups   18 threads  126 posts   94 people  2m"
+                     "   ▸ comp.os                     2 groups    5 threads   22 posts   20 people  3m"
+                     "     comp.programming.literate                1 thread    6 posts    6 people  1m")))
+    ;; comp.lang is a group and a branch: TAB unfolds it, and the
+    ;; group you follow says so.
+    (kremvax-test--browse-find "comp.lang")
+    (should (equal (kremvax--group-at-point) "comp.lang"))
+    (kremvax-test--at-now (kremvax-browse-toggle))
+    (kremvax-test--browse-find "comp.lang.lisp")
+    (should (equal (buffer-substring (line-beginning-position) (line-end-position))
+                   "       comp.lang.lisp                       11 threads   76 posts   57 people  2m  subscribed"))
+    (should (eq (get-text-property (- (line-end-position) 1) 'face) 'kremvax-subscribed))
+    (let ((err (should-error (kremvax-browse-toggle) :type 'user-error)))
+      (should (equal (cadr err) "No groups under comp.lang.lisp")))
+    ;; RET on a line that is only a branch folds it.
+    (kremvax-test--browse-find "comp")
+    (kremvax-test--at-now (kremvax-browse-open))
+    (should (equal (kremvax-test--lines) kremvax-test--browse-folded))
+    (should (equal (get-text-property (point) 'kremvax-browse-name) "comp"))
+    ;; Unfolding comp again shows comp.lang as it was left.
+    (kremvax-browse-toggle)
+    (should (member "comp.lang.lisp" (kremvax-test--browse-names)))))
+
+(ert-deftest kremvax-test-browse-other-clients ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--browse)
+    (goto-char (point-max))
+    (forward-line -1)
+    (kremvax-test--at-now (kremvax-browse-open))
+    (should (equal (last (kremvax-test--lines) 5)
+                   '(" ▾ Other clients                 3 groups"
+                     "   Groups with posts only from other Nostr clients:"
+                     "     asknostr                                2 threads    3 posts    3 people  23h"
+                     "     foodstr                                  1 thread     1 post    1 person  4d"
+                     "     xmr                                      1 thread     1 post    1 person  2d")))
+    (kremvax-browse-next)
+    (should (equal (kremvax--group-at-point) "asknostr"))
+    (kremvax-browse-previous)
+    (should (eq (get-text-property (point) 'kremvax-browse-line) 'other))
+    (goto-char (point-max))
+    (forward-line -1)
+    (should (equal (kremvax-test--messages (kremvax-browse-next)) '("No more groups")))
+    (goto-char (point-min))
+    (should (equal (kremvax-test--messages (kremvax-browse-previous))
+                   '("No earlier groups")))))
+
+(ert-deftest kremvax-test-browse-empty ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--browse "browse-empty")
+    (should (equal (buffer-string) "\nNo groups seen yet.  S scans your relays for some.\n"))
+    (let ((err (should-error (kremvax-browse-open) :type 'user-error)))
+      (should (equal (cadr err) "No group on this line")))))
+
+(ert-deftest kremvax-test-browse-no-posts-yet ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--browse "browse-subscribed-only")
+    (should (equal (kremvax-test--lines)
+                   '("   comp.lang.lisp    0 threads  0 posts  0 people  subscribed")))))
+
+(ert-deftest kremvax-test-browse-scans-once ()
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--open-browse) '("Scanning your relays...")))
+    (should (eq (window-buffer) (get-buffer "*kremvax browse*")))
+    (set-buffer "*kremvax browse*")
+    (should (kremvax--scanning-p))
+    (should (equal (kremvax--mode-line) "[scan]"))
+    (should (equal (kremvax--browse-header)
+                   " Groups on your relays · last 30 days · scanning..."))
+    (should (equal (kremvax-test--browse-names) '("comp.lang.lisp")))
+    ;; Reading works during the scan.
+    (kremvax-test--reply "threads" (kremvax-test--json "threads"))
+    (kremvax-threads "comp.lang.lisp")
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    (should (kremvax--scanning-p))
+    (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
+                   '("Scanned your relays: 1782 new posts or profiles")))
+    (should (string-match-p "\\`scanned [0-9][0-9]:[0-9][0-9]\\'" kremvax--scan-status))
+    (should (equal (kremvax--mode-line) ""))
+    ;; Every buffer redrew, and Browse shows what the scan found.
+    (should (equal (seq-take (kremvax-test--calls) 4)
+                   '("--json version" "--json browse" "--json browse --scan"
+                     "--json threads comp.lang.lisp")))
+    (should (equal (sort (nthcdr 4 (kremvax-test--calls)) #'string<)
+                   '("--json browse" "--json threads comp.lang.lisp")))
+    (with-current-buffer "*kremvax browse*"
+      (should (member "test.kremvax" (kremvax-test--browse-names)))
+      (should (string-match-p " · scanned [0-9][0-9]:[0-9][0-9]\\'" (kremvax--browse-header))))
+    ;; The next time, it doesn't scan.
+    (should-not (kremvax-test--messages (kremvax-browse)))
+    (should-not (kremvax--scanning-p))
+    (should (equal (car (last (kremvax-test--calls))) "--json browse"))
+    ;; Another home is scanned for once too.
+    (let ((kremvax-home "/tmp/kremvax-test/bob"))
+      (should (equal (kremvax-test--messages (kremvax-browse))
+                     '("Scanning your relays..."))))))
+
+(ert-deftest kremvax-test-browse-looking-for-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "browse" (kremvax-test--json "browse-empty"))
+    (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-empty") nil nil 0.3)
+    (kremvax-browse)
+    (with-current-buffer "*kremvax browse*"
+      (should (equal (buffer-string) "\nLooking for groups on your relays...\n"))
+      (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
+                     '("Scanned your relays: nothing new")))
+      (should (equal (buffer-string)
+                     "\nNo groups seen yet.  S scans your relays for some.\n")))))
+
+(ert-deftest kremvax-test-browse-scan-unreached ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "browse" (kremvax-test--json "browse-empty"))
+    (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-unreached") 1)
+    (should (equal (kremvax-test--messages
+                     (kremvax-browse)
+                     (kremvax-test--wait-for-sync))
+                   '("Scanning your relays..."
+                     "Scan failed: No relay could be reached: ws://127.0.0.1:7802 (could not connect: Connection refused (os error 111))")))
+    (should (string-match-p "\\`scan failed [0-9][0-9]:[0-9][0-9]\\'" kremvax--scan-status))
+    (with-current-buffer "*kremvax browse*"
+      (should (equal (buffer-string)
+                     "\nNo groups seen yet.  S scans your relays for some.\n")))))
+
+(ert-deftest kremvax-test-scan-summary ()
+  (cl-flet ((scan (name) (alist-get 'scan (kremvax-test--parse (kremvax-test--json name)))))
+    (should (equal (kremvax--scan-summary nil (scan "browse-scan"))
+                   "Scanned your relays: 1782 new posts or profiles"))
+    (should (equal (kremvax--scan-summary "comp" (scan "browse-prefix-scan"))
+                   "Scanned your relays for comp: nothing new"))
+    (should (equal (kremvax--scan-summary "sci" (scan "browse-scan-partial"))
+                   (concat "Scanned your relays for sci: 17 new posts or profiles; "
+                           "1 relay not reached: ws://127.0.0.1:7802 "
+                           "(could not connect: Connection refused (os error 111))")))
+    (should (equal (kremvax--scan-summary
+                    nil (kremvax-test--parse
+                         "{\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":1}]}"))
+                   "Scanned your relays: 1 new post or profile"))))
+
+(ert-deftest kremvax-test-browse-scan-branch ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "browse" (kremvax-test--json "browse-tree"))
+    (kremvax-test--reply "browse-comp.lang" (kremvax-test--json "browse-prefix-scan") nil nil 0.3)
+    (kremvax-test--browse)
+    (kremvax-test--browse-find "comp")
+    (kremvax-browse-toggle)
+    (kremvax-test--browse-find "comp.lang")
+    (should (equal (kremvax-test--messages
+                     (let ((current-prefix-arg '(4)))
+                       (call-interactively #'kremvax-browse-scan)))
+                   '("Scanning your relays for comp.lang...")))
+    (should (equal (kremvax--browse-header)
+                   " Groups on your relays · last 30 days · scanning comp.lang..."))
+    (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
+                   '("Scanned your relays for comp.lang: nothing new")))
+    ;; Browse is read again whole, not from the branch the scan printed.
+    (should (equal (kremvax-test--calls)
+                   '("--json version" "--json browse comp.lang --scan" "--json browse")))
+    (should (equal (get-text-property (point) 'kremvax-browse-name) "comp.lang"))
+    ;; The Other clients line is no branch to scan by itself.
+    (goto-char (point-max))
+    (forward-line -1)
+    (let ((err (should-error (let ((current-prefix-arg '(4)))
+                               (call-interactively #'kremvax-browse-scan))
+                             :type 'user-error)))
+      (should (equal (cadr err) "No group or branch on this line to scan")))
+    ;; Without a prefix argument, S scans everything.
+    (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-scan"))
+    (should (equal (kremvax-test--messages
+                     (call-interactively #'kremvax-browse-scan)
+                     (kremvax-test--wait-for-sync))
+                   '("Scanning your relays..."
+                     "Scanned your relays: 1782 new posts or profiles")))
+    (should (equal (last (kremvax-test--calls) 2) '("--json browse --scan" "--json browse")))))
+
+(ert-deftest kremvax-test-browse-scan-waits-for-sync ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync") nil nil 0.3)
+    (kremvax-test--reply "browse" (kremvax-test--json "browse-tree"))
+    (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-scan"))
+    (kremvax-sync)
+    (should (equal (kremvax-test--messages (kremvax-browse))
+                   '("Scanning your relays when the sync running now ends")))
+    (with-current-buffer "*kremvax browse*"
+      (should (equal (kremvax--mode-line) "[sync]"))
+      (should (equal (kremvax--browse-header)
+                     " Groups on your relays · last 30 days · scan waiting for the sync")))
+    (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
+                   '("Synced: 5 new" "Scanned your relays: 1782 new posts or profiles")))
+    (should (equal (kremvax-test--calls)
+                   '("--json version" "--json sync" "--json browse" "--json browse"
+                     "--json browse --scan" "--json browse")))))
+
+(ert-deftest kremvax-test-sync-waits-for-scan ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-browse)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (should (equal (kremvax-test--messages (kremvax-sync))
+                   '("Kremvax is scanning; the sync starts when the scan ends")))
+    (should (equal (kremvax-test--messages (kremvax-sync "Posted \"Hi\" in comp.lang.lisp"))
+                   '("Posted \"Hi\" in comp.lang.lisp; that starts when the scan running now ends")))
+    (should (equal (kremvax-test--messages (kremvax-browse-scan))
+                   '("Kremvax is already scanning your relays")))
+    (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
+                   '("Scanned your relays: 1782 new posts or profiles" "Synced: 5 new")))
+    (should (equal (seq-filter (lambda (call) (string-match-p "sync\\|scan" call))
+                               (kremvax-test--calls))
+                   '("--json browse --scan" "--json sync")))))
+
+(ert-deftest kremvax-test-browse-open-group-and-quit ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-browse)
+    (kremvax-test--wait-for-sync)
+    (kremvax-test--reply "threads" (kremvax-test--json "threads"))
+    (with-current-buffer "*kremvax browse*"
+      (kremvax-test--browse-find "alt.folklore.computers")
+      (kremvax-browse-open))
+    (should (eq (window-buffer) (get-buffer "*kremvax: alt.folklore.computers*")))
+    (should (equal (car (last (kremvax-test--calls))) "--json threads alt.folklore.computers"))
+    (with-current-buffer "*kremvax: alt.folklore.computers*"
+      (kremvax-threads-quit))
+    (should-not (get-buffer "*kremvax: alt.folklore.computers*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax browse*")))
+    (with-current-buffer "*kremvax browse*"
+      (should (equal (kremvax--group-at-point) "alt.folklore.computers"))
+      (kremvax-browse-quit))
+    (should-not (eq (window-buffer) (get-buffer "*kremvax browse*")))))
+
+(ert-deftest kremvax-test-browse-subscribe ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-browse)
+    (kremvax-test--wait-for-sync)
+    (set-buffer "*kremvax browse*")
+    (kremvax-test--reply "subscribe" "{\"group\":\"alt.folklore.computers\",\"changed\":true}")
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax-test--browse-find "alt.folklore.computers")
+    (should (equal (kremvax-test--messages
+                     (kremvax-browse-toggle-subscription)
+                     (kremvax-test--wait-for-sync))
+                   '("Subscribed to alt.folklore.computers; syncing to fetch its posts"
+                     "Synced: 5 new")))
+    (should (equal (last (kremvax-test--calls) 4)
+                   '("--json subscribe alt.folklore.computers" "--json browse"
+                     "--json sync" "--json browse")))
+    ;; A group you follow: u asks, then unsubscribes.
+    (kremvax-test--browse-find "comp")
+    (kremvax-browse-toggle)
+    (kremvax-test--browse-find "comp.lang")
+    (kremvax-browse-toggle)
+    (kremvax-test--browse-find "comp.lang.lisp")
+    (kremvax-test--reply "unsubscribe" (kremvax-test--json "unsubscribe"))
+    (kremvax-test--asking (list t)
+      (kremvax-browse-toggle-subscription))
+    (should (equal kremvax-test--questions '("Unsubscribe from comp.lang.lisp? ")))
+    (should (equal (last (kremvax-test--calls) 2)
+                   '("--json unsubscribe comp.lang.lisp" "--json browse")))
+    ;; A branch is no group to subscribe to.
+    (kremvax-test--browse-find "comp")
+    (let ((err (should-error (kremvax-browse-toggle-subscription) :type 'user-error)))
+      (should (equal (cadr err)
+                     "comp is a branch, not a group: TAB shows the groups under it")))))
 
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here
