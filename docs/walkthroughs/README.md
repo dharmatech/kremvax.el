@@ -30,3 +30,4 @@ were written.
 | Date | Walkthrough | Written for |
 |---|---|---|
 | 2026-12-18 | [The groups buffer](2026-12-18-groups.md): phase 1, `M-x kremvax`, making an identity, subscribing, syncing | Phase 1, before the first commit; Kremvax v0.1.0-alpha.8 |
+| 2026-12-18 | [A group's threads](2026-12-18-threads.md): phase 2, trust marks, folded threads, the reading mode, looking into a group | Phase 2, on top of `a68ec59`; Kremvax v0.1.0-alpha.8 |

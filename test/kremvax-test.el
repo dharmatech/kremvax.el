@@ -74,7 +74,7 @@ and SLEEP how many seconds to wait first."
          (progn ,@body)
        (when (process-live-p kremvax--sync-process)
          (delete-process kremvax--sync-process))
-       (dolist (name '("*kremvax*" "*kremvax sync*"))
+       (dolist (name (cons "*kremvax sync*" (seq-filter (lambda (name) (string-prefix-p "*kremvax" name)) (mapcar #'buffer-name (buffer-list)))))
          (when (get-buffer name)
            (kill-buffer name)))
        (delete-directory kremvax-test--dir t))))
@@ -475,6 +475,252 @@ and SLEEP how many seconds to wait first."
                    '("Subscribed to sci.math; that starts when the sync running now ends")))
     (kremvax-test--wait-for-sync)
     (should (equal (kremvax-test--calls) '("--json version" "--json sync" "--json sync")))))
+
+;;;; People
+
+(defun kremvax-test--thread (prefix)
+  "Return the recorded thread with PREFIX at the start of its subject."
+  (seq-find (lambda (thread) (string-prefix-p prefix (alist-get 'subject thread)))
+            (alist-get 'threads (kremvax-test--parse (kremvax-test--json "threads")))))
+
+(defun kremvax-test--author (prefix)
+  "Return the author of the recorded thread with PREFIX in its subject."
+  (alist-get 'author (kremvax-test--thread prefix)))
+
+(ert-deftest kremvax-test-person-marks ()
+  (should (equal (kremvax--person-marks (kremvax-test--author "Explaining")) "✓"))
+  (should (equal (kremvax--person-marks (kremvax-test--author "SLIME")) ""))
+  (let ((mara (kremvax--person-marks (kremvax-test--author "Macros"))))
+    (should (equal mara "✓ via Guy Steele"))
+    (should (eq (get-text-property 0 'face mara) 'kremvax-trusted))
+    (should (equal (get-text-property 0 'help-echo mara)
+                   "Trusted through others: you → Guy Steele → Mara Lindqvist")))
+  (let ((copy (kremvax--person-marks (kremvax-test--author "Guy Steele has"))))
+    (should (equal copy "✗ !"))
+    (should (eq (get-text-property 0 'face copy) 'kremvax-distrusted))
+    (should (eq (get-text-property 2 'face copy) 'kremvax-namesake))
+    (should (equal (get-text-property 2 'help-echo copy)
+                   "Not the Guy Steele you trust: the same name, another key"))))
+
+(ert-deftest kremvax-test-person-cell ()
+  (should (equal (kremvax--person-cell (kremvax-test--author "Macros") 34)
+                 "Mara Lindqvist ✓ via Guy Steele   "))
+  (let ((cell (kremvax--person-cell
+               '((name . "Someone with a very long name indeed") (trusted . t) (via . []))
+               20)))
+    (should (= (string-width cell) 20))
+    (should (string-suffix-p "… ✓" cell)))
+  (should (equal (kremvax--person-cell
+                  '((npub . "npub1c8g38a3p8mzm27gc2urt0uj8e8hlqex9zxh4453x78ahmsmdvnaq5ftkrd")
+                    (via . []))
+                  20)
+                 "npub1c8g38a…tkrd    ")))
+
+(ert-deftest kremvax-test-age ()
+  (should (equal (kremvax--age 1000 1030) "now"))
+  (should (equal (kremvax--age 1000 1300) "5m"))
+  (should (equal (kremvax--age 1000 (+ 1000 (* 3 3600) 5)) "3h"))
+  (should (equal (kremvax--age 1000 (+ 1000 (* 2 86400))) "2d"))
+  (should (equal (kremvax--age 1000 (+ 1000 (* 10 86400)))
+                 (format-time-string "%b %e" 1000)))
+  (should (equal (kremvax--age 1000 (+ 1000 (* 400 86400)))
+                 (format-time-string "%Y-%m-%d" 1000))))
+
+;;;; Threads
+
+(defun kremvax-test--open-threads (&optional json)
+  "Open the thread list of comp.lang.lisp, from JSON or the recorded one."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "threads" (or json (kremvax-test--json "threads")))
+  (kremvax-threads "comp.lang.lisp")
+  (set-buffer "*kremvax: comp.lang.lisp*"))
+
+(defun kremvax-test--lines ()
+  "The lines of this buffer."
+  (split-string (buffer-string) "\n" t))
+
+(ert-deftest kremvax-test-threads ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (should (derived-mode-p 'kremvax-threads-mode))
+    (should (equal (kremvax--threads-header)
+                   " comp.lang.lisp · People you don't know: collapsed · subscribed"))
+    (should (equal (kremvax-test--thread-at-point) "Macros vs. functions for DSLs"))
+    (let ((lines (kremvax-test--lines)))
+      (should (= (length lines) 7))
+      (should (string-match-p "^   Subject +Started by +Replies  Last$" (nth 0 lines)))
+      (should (string-match-p
+               "^ ● Macros vs\\. functions for DSLs +Mara Lindqvist ✓ via Guy Steele +7  [0-9a-zA-Z ]+  \\+11 hidden$"
+               (nth 1 lines)))
+      (should (string-match-p "^ ● Explaining the condition system to a Ja…  Guy Steele ✓ "
+                              (nth 2 lines)))
+      (should (string-match-p "^ ● Lisp in Small Pieces" (nth 3 lines)))
+      (should (string-match-p "^ ● Tail calls in SBCL" (nth 4 lines)))
+      (should (equal (nth 5 lines) " ── 5 threads from people you don't know: RET shows them"))
+      (should (equal (nth 6 lines) " ── 1 thread you muted: RET shows it")))
+    (goto-char (point-min))
+    (forward-line 1)
+    (should (eq (get-text-property (point) 'face) nil))
+    (should (eq (get-text-property (1+ (point)) 'face) 'kremvax-unread))
+    (should (string-prefix-p "ba239d49" (get-text-property (point) 'kremvax-thread)))
+    (should (equal (kremvax-test--calls) '("--json version" "--json threads comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-unfold ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (goto-char (point-min))
+    (search-forward "── 5 threads")
+    (kremvax-threads-open)
+    (should (get-text-property (line-beginning-position) 'kremvax-fold))
+    (let ((lines (kremvax-test--lines)))
+      (should (= (length lines) 12))
+      (should (equal (nth 5 lines) " ── 5 threads from people you don't know: RET hides them"))
+      (should (string-match-p "^ ● Guy Steele has a new key +Guy Steele ✗ ! " (nth 6 lines)))
+      (should (string-match-p "^ ● SLIME or Sly in 2026\\? +Ines Kowalczyk " (nth 10 lines))))
+    (search-forward "── 1 thread you muted")
+    (kremvax-threads-open)
+    (should (string-match-p "^ ● LOOP or ITERATE\\? .* +\\+7 hidden  (you muted this thread)$"
+                            (car (last (kremvax-test--lines)))))
+    (goto-char (point-min))
+    (search-forward "── 5 threads")
+    (kremvax-threads-open)
+    (should (= (length (kremvax-test--lines)) 8))
+    (should (equal (kremvax-test--calls) '("--json version" "--json threads comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-open-thread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (goto-char (point-min))
+    (forward-line 1)
+    (let ((err (should-error (kremvax-threads-open) :type 'user-error)))
+      (should (string-match-p "kremvax show ba239d49$" (cadr err))))
+    (goto-char (point-min))
+    (should-error (kremvax-threads-open) :type 'user-error)))
+
+(defun kremvax-test--threads-json (subscribed &rest unread)
+  "A thread list with threads named Thread 1, Thread 2 and so on.
+UNREAD holds how many unread posts each has, and SUBSCRIBED says
+whether the group is followed."
+  (let ((n 0))
+    (concat
+     "{\"group\":\"comp.lang.lisp\",\"subscribed\":" (if subscribed "true" "false")
+     ",\"mode\":\"everyone\",\"threads\":["
+     (mapconcat
+      (lambda (count)
+        (setq n (1+ n))
+        (format (concat "{\"id\":\"%064d\",\"author\":{\"pubkey\":\"0\",\"npub\":\"npub1x\","
+                        "\"name\":\"Ada\",\"trusted\":false,\"via\":[],\"distrusted\":false,"
+                        "\"shares_trusted_name\":false},\"subject\":\"Thread %d\","
+                        "\"created_at\":1000,\"last_post_at\":1000,\"replies\":1,\"unread\":%d,"
+                        "\"muted_replies\":0,\"hidden_replies\":0,\"muted\":null,\"hidden\":false}")
+                n n count))
+      unread ",")
+     "]}")))
+
+(defun kremvax-test--thread-at-point ()
+  "The subject of the thread on this line."
+  (and (get-text-property (line-beginning-position) 'kremvax-thread)
+       (string-trim (buffer-substring (+ 3 (line-beginning-position))
+                                      (+ 3 (line-beginning-position) 40)))))
+
+(ert-deftest kremvax-test-threads-next ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads (kremvax-test--threads-json t 0 1 0 2))
+    (should (equal (kremvax-test--thread-at-point) "Thread 2"))
+    (kremvax-threads-next-unread)
+    (should (equal (kremvax-test--thread-at-point) "Thread 4"))
+    (should (equal (kremvax-test--messages (kremvax-threads-next-unread))
+                   '("No more threads with unread posts")))
+    (kremvax-threads-previous)
+    (should (equal (kremvax-test--thread-at-point) "Thread 3"))
+    (kremvax-threads-previous-unread)
+    (should (equal (kremvax-test--thread-at-point) "Thread 2"))
+    (should (equal (kremvax-test--messages (kremvax-threads-previous-unread))
+                   '("No earlier threads with unread posts")))
+    (kremvax-threads-previous)
+    (should (equal (kremvax-test--thread-at-point) "Thread 1"))
+    (should (equal (kremvax-test--messages (kremvax-threads-previous))
+                   '("No earlier threads")))
+    (kremvax-threads-next)
+    (kremvax-threads-next)
+    (kremvax-threads-next)
+    (should (equal (kremvax-test--thread-at-point) "Thread 4"))
+    (should (equal (kremvax-test--messages (kremvax-threads-next))
+                   '("No more threads")))))
+
+(ert-deftest kremvax-test-threads-not-subscribed ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads
+     "{\"group\":\"comp.lang.lisp\",\"subscribed\":false,\"mode\":\"everyone\",\"threads\":[]}")
+    (should (equal (kremvax--threads-header)
+                   " comp.lang.lisp · People you don't know: shown · not subscribed: u subscribes"))
+    (should (equal (buffer-string)
+                   (concat "\nNo threads seen in comp.lang.lisp yet.  "
+                           "u subscribes to it, and the sync fetches its posts.\n")))
+    (kremvax-test--reply "subscribe" "{\"group\":\"comp.lang.lisp\",\"changed\":true}")
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax-threads-toggle-subscription)
+    (kremvax-test--wait-for-sync)
+    (should (equal (cddr (kremvax-test--calls))
+                   '("--json subscribe comp.lang.lisp" "--json threads comp.lang.lisp"
+                     "--json sync" "--json threads comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-unsubscribe ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (kremvax-test--reply "unsubscribe" "{\"group\":\"comp.lang.lisp\",\"changed\":true}")
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+      (kremvax-threads-toggle-subscription))
+    (should (equal (cddr (kremvax-test--calls))
+                   '("--json unsubscribe comp.lang.lisp" "--json threads comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-bad-group ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply
+     "threads" "{\"error\":{\"kind\":\"error\",\"message\":\"character ' ' is not allowed\"}}" 1)
+    (let ((err (should-error (kremvax-threads "Bad Name") :type 'user-error)))
+      (should (equal (cadr err) "kremvax: character ' ' is not allowed")))
+    (should-not (get-buffer "*kremvax: Bad Name*"))))
+
+(ert-deftest kremvax-test-groups-open-and-quit ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "threads" (kremvax-test--json "threads"))
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-min))
+      (kremvax-groups-open))
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    (with-current-buffer "*kremvax: comp.lang.lisp*"
+      (kremvax-threads-quit))
+    (should-not (get-buffer "*kremvax: comp.lang.lisp*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-max))
+      (should-error (kremvax-groups-open) :type 'user-error))))
+
+;;;; Reading mode
+
+(ert-deftest kremvax-test-reading-mode ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "threads" (kremvax-test--json "threads"))
+    (kremvax-test--reply "reading-mode" (kremvax-test--json "reading-mode"))
+    (kremvax)
+    (kremvax-threads "comp.lang.lisp")
+    (should (equal (kremvax-test--messages
+                     (kremvax-test--answering (list ?c) nil
+                       (call-interactively #'kremvax-reading-mode)))
+                   '("People you don't know: collapsed")))
+    (let ((calls (nthcdr 4 (kremvax-test--calls))))
+      (should (equal (seq-take calls 2)
+                     '("--json reading-mode" "--json reading-mode collapse")))
+      (should (member "--json groups" calls))
+      (should (member "--json threads comp.lang.lisp" calls)))
+    (kremvax-test--reply "reading-mode" "{\"mode\":\"collapse\",\"changed\":false}")
+    (should (equal (kremvax-test--messages (kremvax-reading-mode "collapse"))
+                   '("People you don't know were already collapsed")))))
 
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

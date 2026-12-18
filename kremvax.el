@@ -71,6 +71,15 @@ otherwise Kremvax's usual home."
 (defface kremvax-hidden '((t :inherit shadow))
   "Face for counts of the posts the reading mode hides.")
 
+(defface kremvax-trusted '((t :inherit success))
+  "Face for the mark of people you trust: ✓, or ✓ via someone.")
+
+(defface kremvax-distrusted '((t :inherit error))
+  "Face for the mark of people you don't trust: ✗.")
+
+(defface kremvax-namesake '((t :inherit warning))
+  "Face for the mark of someone with the name of a person you trust: !.")
+
 (defconst kremvax-minimum-version "0.1.0-alpha.8"
   "The first Kremvax release this package works with.")
 
@@ -506,13 +515,15 @@ line whose PROPERTY has the value it had, or else to the same line."
               windows (cdr places))))
 
 (defun kremvax--next-line-where (property direction)
-  "Go DIRECTION lines at a time to the next line whose PROPERTY is above 0.
-DIRECTION is 1 or -1.  Return nil, and stay, if there is none."
+  "Go DIRECTION lines at a time to the next line where PROPERTY is set.
+A number counts as set when it is above 0.  DIRECTION is 1 or -1.
+Return nil, and stay, if there is none."
   (let ((found (save-excursion
                  (catch 'found
                    (while (zerop (forward-line direction))
-                     (when (> (or (get-text-property (point) property) 0) 0)
-                       (throw 'found (point))))))))
+                     (let ((value (get-text-property (point) property)))
+                       (when (if (numberp value) (> value 0) value)
+                         (throw 'found (point)))))))))
     (when found
       (goto-char found))))
 
@@ -526,10 +537,14 @@ DIRECTION is 1 or -1.  Return nil, and stay, if there is none."
 
 (defvar-keymap kremvax-groups-mode-map
   :doc "Keys in the Kremvax groups buffer."
+  "RET" #'kremvax-groups-open
+  "SPC" #'kremvax-groups-open
   "n" #'kremvax-groups-next-unread
   "p" #'kremvax-groups-previous-unread
   "u" #'kremvax-unsubscribe
   "U" #'kremvax-subscribe
+  "j" #'kremvax-threads
+  "/" #'kremvax-reading-mode
   "g" #'kremvax-sync)
 
 (define-derived-mode kremvax-groups-mode special-mode "Kremvax"
@@ -656,19 +671,22 @@ to make an identity if there is none, and start a sync."
                         (kremvax--node-groups (alist-get 'children node))))
               nodes))
 
-(defun kremvax--seen-groups ()
-  "The groups seen so far that you don't follow, from `kremvax browse'."
+(defun kremvax--seen-groups (&optional all)
+  "The groups seen so far that you don't follow, from `kremvax browse'.
+With ALL, the groups you follow too."
   (let ((browse (kremvax--run "browse")))
     (seq-filter (lambda (name)
                   (and (equal name (kremvax--clean-line name))
-                       (not (seq-contains-p (alist-get 'subscribed browse) name))))
+                       (or all
+                           (not (seq-contains-p (alist-get 'subscribed browse) name)))))
                 (kremvax--node-groups (vconcat (alist-get 'groups browse)
                                                (alist-get 'other_clients browse))))))
 
-(defun kremvax--read-group (prompt)
-  "Read a group's name with PROMPT, completing from the groups seen."
+(defun kremvax--read-group (prompt &optional all)
+  "Read a group's name with PROMPT, completing from the groups seen.
+The groups you follow are left out of the completions, unless ALL."
   (let ((name (string-trim (completing-read prompt (kremvax--with-errors
-                                                     (kremvax--seen-groups))))))
+                                                     (kremvax--seen-groups all))))))
     (when (string-empty-p name)
       (user-error "No group given"))
     name))
@@ -695,6 +713,326 @@ Interactively, read its name, completing from the groups seen so far."
         (kremvax--run "unsubscribe" group)
         (kremvax--refresh-all)
         (message "Unsubscribed from %s" name)))))
+
+;;;; People
+
+(defun kremvax--person-name (person)
+  "The name of PERSON, an object from `kremvax --json', cleaned."
+  (or (kremvax--clean-line (alist-get 'name person))
+      (kremvax--short-npub (or (alist-get 'npub person) ""))))
+
+(defun kremvax--person-marks (person)
+  "Return the trust mark of PERSON, as in the `kremvax' text output.
+The marks are ✓ for someone you trust, ✓ via bob for someone you trust
+through bob, ✗ for someone you don't trust, and ! for someone with the
+name of a person you trust but another key.  Each mark has a tooltip."
+  (let ((name (kremvax--person-name person))
+        (via (alist-get 'via person)))
+    (string-join
+     (delq nil
+           (list
+            (cond
+             ((alist-get 'distrusted person)
+              (propertize "✗" 'face 'kremvax-distrusted
+                          'help-echo "You don't trust them: nobody's vouch counts for them"))
+             ((not (seq-empty-p via))
+              (propertize (concat "✓ via " (kremvax--person-name (elt via (1- (length via)))))
+                          'face 'kremvax-trusted
+                          'help-echo (concat "Trusted through others: you → "
+                                             (mapconcat #'kremvax--person-name via " → ")
+                                             " → " name)))
+             ((alist-get 'trusted person)
+              (propertize "✓" 'face 'kremvax-trusted 'help-echo "You trust them")))
+            (and (alist-get 'shares_trusted_name person)
+                 (propertize "!" 'face 'kremvax-namesake
+                             'help-echo (concat "Not the " name
+                                                " you trust: the same name, another key")))))
+     " ")))
+
+(defun kremvax--person-cell (person width)
+  "Return PERSON's name and trust mark, cut or padded to WIDTH columns.
+The name is cut first, so that the marks stay."
+  (let* ((marks (kremvax--person-marks person))
+         (room (if (string-empty-p marks) width (- width 1 (string-width marks))))
+         (name (truncate-string-to-width (kremvax--person-name person)
+                                         (max 6 room) nil nil "…")))
+    (truncate-string-to-width (if (string-empty-p marks) name (concat name " " marks))
+                              width nil ?\s "…")))
+
+(defun kremvax--age (time &optional now)
+  "How long before NOW, or now, TIME was, shortly: 5m, 3h, 2d or a date.
+TIME and NOW are in Unix seconds."
+  (let ((seconds (- (or now (float-time)) time)))
+    (cond ((< seconds 60) "now")
+          ((< seconds 3600) (format "%dm" (floor seconds 60)))
+          ((< seconds 86400) (format "%dh" (floor seconds 3600)))
+          ((< seconds (* 7 86400)) (format "%dd" (floor seconds 86400)))
+          ((< seconds (* 300 86400)) (format-time-string "%b %e" time))
+          (t (format-time-string "%Y-%m-%d" time)))))
+
+;;;; Reading mode
+
+(defun kremvax--read-reading-mode ()
+  "Read a reading mode, saying which one is set now."
+  (let ((now (kremvax--with-errors (alist-get 'mode (kremvax--run "reading-mode")))))
+    (cadr (read-multiple-choice
+           (format "People you don't know (now %s)" (kremvax--mode-words now))
+           '((?e "everyone" "Show everyone's posts")
+             (?c "collapse" "Fold each run of posts by people you don't know into one line")
+             (?t "trusted" "Show only the people you trust, and the people they reply to"))))))
+
+(defun kremvax-reading-mode (mode)
+  "Set the reading MODE, which decides what you see of people you don't know.
+MODE is \"everyone\", \"collapse\" or \"trusted\".  Every Kremvax buffer
+redraws in the new mode."
+  (interactive (list (kremvax--read-reading-mode)))
+  (kremvax--with-errors
+    (let* ((result (kremvax--run "reading-mode" mode))
+           (words (kremvax--mode-words (alist-get 'mode result))))
+      (kremvax--refresh-all)
+      (if (alist-get 'changed result)
+          (message "People you don't know: %s" words)
+        (message "People you don't know were already %s" words)))))
+
+;;;; Threads
+
+(defconst kremvax--subject-width 40
+  "The width of the subject column in thread lists.")
+
+(defconst kremvax--author-width 34
+  "The width of the author column in thread lists.")
+
+(defvar-local kremvax--group nil
+  "The group this thread list shows.")
+
+(defvar-local kremvax--threads nil
+  "What `kremvax threads' printed, for this thread list.")
+
+(defvar-local kremvax--unfolded nil
+  "The folded parts of this thread list that are open.
+They are `strangers', the threads started by people you don't know,
+and `muted', the threads you muted.")
+
+(defvar-keymap kremvax-threads-mode-map
+  :doc "Keys in a Kremvax thread list."
+  "RET" #'kremvax-threads-open
+  "SPC" #'kremvax-threads-open
+  "n" #'kremvax-threads-next-unread
+  "p" #'kremvax-threads-previous-unread
+  "N" #'kremvax-threads-next
+  "P" #'kremvax-threads-previous
+  "u" #'kremvax-threads-toggle-subscription
+  "/" #'kremvax-reading-mode
+  "g" #'kremvax-sync
+  "q" #'kremvax-threads-quit)
+
+(define-derived-mode kremvax-threads-mode special-mode "Kremvax Threads"
+  "Major mode for a Kremvax thread list, the threads in one group.
+Each line is a thread: its subject, the person who started it with
+their trust marks, its replies, and how long ago its last post was.
+A dot marks threads with posts you haven't read.  Threads started by
+people you don't know, and threads you muted, are folded at the end.
+
+\\{kremvax-threads-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--threads-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--threads-draw)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--threads-header)))
+  (setq truncate-lines t))
+
+(defun kremvax--threads-header ()
+  "The header line of a thread list."
+  (let ((mode (alist-get 'mode kremvax--threads)))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list (kremvax--clean-line kremvax--group)
+                          (and mode (concat "People you don't know: "
+                                            (kremvax--mode-words mode)))
+                          (if (alist-get 'subscribed kremvax--threads)
+                              "subscribed"
+                            (substitute-command-keys
+                             "not subscribed: \\<kremvax-threads-mode-map>\\[kremvax-threads-toggle-subscription] subscribes"))
+                          (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
+              " · ")))))
+
+(defun kremvax--thread-line (thread now)
+  "The line for THREAD in a thread list, with ages counted back from NOW."
+  (let ((unread (or (alist-get 'unread thread) 0))
+        (hidden (or (alist-get 'hidden_replies thread) 0))
+        (muted (or (alist-get 'muted_replies thread) 0)))
+    (propertize
+     (concat " "
+             (if (> unread 0)
+                 (propertize "●" 'face 'kremvax-unread
+                             'help-echo (format "%d unread" unread))
+               " ")
+             " "
+             (propertize (truncate-string-to-width
+                          (or (kremvax--clean-line (alist-get 'subject thread)) "")
+                          kremvax--subject-width nil ?\s "…")
+                         'face (and (> unread 0) 'kremvax-unread))
+             "  "
+             (kremvax--person-cell (alist-get 'author thread) kremvax--author-width)
+             (format "  %7d  %-6s" (or (alist-get 'replies thread) 0)
+                     (kremvax--age (alist-get 'last_post_at thread) now))
+             (propertize
+              (concat (if (> hidden 0) (format "  +%d hidden" hidden) "")
+                      (if (> muted 0) (format "  +%d muted" muted) "")
+                      (pcase (alist-get 'muted thread)
+                        ("thread" "  (you muted this thread)")
+                        ("author" "  (you muted its author)")
+                        (_ "")))
+              'face 'kremvax-hidden)
+             "\n")
+     'kremvax-thread (alist-get 'id thread)
+     'kremvax-unread-count unread)))
+
+(defun kremvax--insert-fold (fold threads what now)
+  "Insert the folded part FOLD of a thread list, holding THREADS.
+WHAT says what they are, with %s for how many threads.  NOW is for
+their ages."
+  (when threads
+    (let ((open (memq fold kremvax--unfolded)))
+      (insert (propertize
+               (concat " ── "
+                       (format what (kremvax--count (length threads) "thread"))
+                       ": RET"
+                       (if open " hides " " shows ")
+                       (if (cdr threads) "them" "it")
+                       "\n")
+               'face 'kremvax-hidden
+               'kremvax-fold fold))
+      (when open
+        (dolist (thread threads)
+          (insert (kremvax--thread-line thread now)))))))
+
+(defun kremvax--threads-render ()
+  "Draw this thread list again from what `kremvax threads' printed."
+  (let* ((threads (append (alist-get 'threads kremvax--threads) nil))
+         (muted (seq-filter (lambda (thread) (alist-get 'muted thread)) threads))
+         (strangers (seq-filter (lambda (thread)
+                                  (and (alist-get 'hidden thread)
+                                       (not (alist-get 'muted thread))))
+                                threads))
+         (shown (seq-remove (lambda (thread)
+                              (or (alist-get 'hidden thread) (alist-get 'muted thread)))
+                            threads))
+         (name (kremvax--clean-line kremvax--group))
+         (now (float-time)))
+    (kremvax--redraw
+     'kremvax-thread
+     (lambda ()
+       (cond
+        (threads
+         (insert (propertize
+                  (concat "   "
+                          (truncate-string-to-width "Subject" kremvax--subject-width nil ?\s)
+                          "  "
+                          (truncate-string-to-width "Started by" kremvax--author-width nil ?\s)
+                          "  Replies  Last\n")
+                  'face 'kremvax-hidden))
+         (dolist (thread shown)
+           (insert (kremvax--thread-line thread now)))
+         (kremvax--insert-fold 'strangers strangers "%s from people you don't know" now)
+         (kremvax--insert-fold 'muted muted "%s you muted" now))
+        ((alist-get 'subscribed kremvax--threads)
+         (insert (format "\nNo threads in %s yet.\n" name)))
+        (t
+         (insert (format "\nNo threads seen in %s yet.  " name)
+                 (substitute-command-keys
+                  "\\<kremvax-threads-mode-map>\\[kremvax-threads-toggle-subscription] subscribes to it, and the sync fetches its posts.\n"))))))))
+
+(defun kremvax--threads-draw ()
+  "Redraw this thread list from the local store."
+  (setq kremvax--threads (kremvax--run "threads" kremvax--group))
+  (kremvax--threads-render))
+
+(defun kremvax-threads (group)
+  "Show the threads in GROUP, whether you follow it or not.
+Interactively, read its name, completing from the groups seen so far."
+  (interactive (list (kremvax--read-group "Look into group: " t)))
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((name (format "*kremvax: %s*" (kremvax--clean-line group)))
+           (old (get-buffer name))
+           (buffer (get-buffer-create name)))
+      (condition-case err
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'kremvax-threads-mode)
+              (kremvax-threads-mode))
+            (setq kremvax--group group)
+            (kremvax--threads-draw)
+            (unless old
+              (goto-char (point-min))
+              (or (kremvax--next-line-where 'kremvax-unread-count 1)
+                  (kremvax--next-line-where 'kremvax-thread 1))))
+        (error
+         (unless old
+           (kill-buffer buffer))
+         (signal (car err) (cdr err))))
+      (pop-to-buffer-same-window buffer))))
+
+(defun kremvax-groups-open ()
+  "Show the threads in the group on this line."
+  (interactive nil kremvax-groups-mode)
+  (kremvax-threads (or (kremvax--group-at-point)
+                       (user-error "No group on this line"))))
+
+(defun kremvax-threads-open ()
+  "Open the thread on this line, or open or close a folded part."
+  (interactive nil kremvax-threads-mode)
+  (let ((fold (get-text-property (line-beginning-position) 'kremvax-fold))
+        (thread (get-text-property (line-beginning-position) 'kremvax-thread)))
+    (cond
+     (fold
+      (setq kremvax--unfolded (if (memq fold kremvax--unfolded)
+                                  (remq fold kremvax--unfolded)
+                                (cons fold kremvax--unfolded)))
+      (kremvax--threads-render))
+     (thread
+      (user-error "Reading a thread comes in phase 3; in a terminal, try: kremvax show %s"
+                  (substring thread 0 8)))
+     (t (user-error "No thread on this line")))))
+
+(defun kremvax-threads-next-unread ()
+  "Go to the next thread with posts you haven't read."
+  (interactive nil kremvax-threads-mode)
+  (unless (kremvax--next-line-where 'kremvax-unread-count 1)
+    (message "No more threads with unread posts")))
+
+(defun kremvax-threads-previous-unread ()
+  "Go to the previous thread with posts you haven't read."
+  (interactive nil kremvax-threads-mode)
+  (unless (kremvax--next-line-where 'kremvax-unread-count -1)
+    (message "No earlier threads with unread posts")))
+
+(defun kremvax-threads-next ()
+  "Go to the next thread."
+  (interactive nil kremvax-threads-mode)
+  (unless (kremvax--next-line-where 'kremvax-thread 1)
+    (message "No more threads")))
+
+(defun kremvax-threads-previous ()
+  "Go to the previous thread."
+  (interactive nil kremvax-threads-mode)
+  (unless (kremvax--next-line-where 'kremvax-thread -1)
+    (message "No earlier threads")))
+
+(defun kremvax-threads-toggle-subscription ()
+  "Subscribe to this thread list's group, or unsubscribe from it."
+  (interactive nil kremvax-threads-mode)
+  (if (alist-get 'subscribed kremvax--threads)
+      (kremvax-unsubscribe kremvax--group)
+    (kremvax-subscribe kremvax--group)))
+
+(defun kremvax-threads-quit ()
+  "Close this thread list and go back."
+  (interactive nil kremvax-threads-mode)
+  (quit-window t))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here
