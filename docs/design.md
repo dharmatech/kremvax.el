@@ -1,8 +1,8 @@
 # kremvax.el: design of the first version
 
 Date: 2026-12-18. Status: designed, with the decisions in section 8
-taken as recommended. Phases 1 to 7 of section 5 are built; the
-release is still to come.
+taken as recommended. All eight phases of section 5 are built, the
+last being the release, 0.1.0-alpha2.
 
 `kremvax.el` is an Emacs client for Kremvax. It runs the `kremvax`
 command with `--json` and draws what it prints. It has no Nostr code
@@ -161,7 +161,7 @@ marks posts as they scroll into view).
 | `t` | Trust the author, or stop trusting them (asks) |
 | `x` | Don't trust the author, or undo it (asks if you trust them yourself) |
 | `m`, `M` | Mute or unmute the author, the thread |
-| `D` | Delete your own post (asks) |
+| `C` | Delete your own post (asks), as Gnus cancels an article |
 | `w`, `W` | Copy the post's id, the author's `npub` |
 | `/`, `g`, `?` | As in groups; after a sync the thread reloads if it has new posts |
 | `q` | Back to the threads |
@@ -200,7 +200,7 @@ for a new thread), or else at the end, below the quote for a reply.
   buffer open with the message: `Not sent: a new thread needs a
   subject`.
 - `C-c C-k` throws the draft away, asking first if you wrote anything.
-- `D` in a thread deletes your own post at point with `delete POST
+- `C` in a thread deletes your own post at point with `delete POST
   --yes`, after asking, and syncs as after posting. It refuses someone
   else's post, or one already deleted, before asking; `not_your_post`
   from Kremvax says the same.
@@ -215,10 +215,10 @@ Decided 2026-12-18, when building phase 5:
    -`, without GROUP: given both, Kremvax refuses a header that differs
    from GROUP with a `usage` error, which kremvax.el would report as a
    bug of its own.
-3. **A sync after `D`.** **Decided:** yes, as after posting, under the
-   same `kremvax-sync-after-post`. A deletion can't be undone anyway,
-   unlike a trust, and the request should reach your relays before
-   more copies spread.
+3. **A sync after `D`** (`C` since phase 8). **Decided:** yes, as
+   after posting, under the same `kremvax-sync-after-post`. A deletion
+   can't be undone anyway, unlike a trust, and the request should
+   reach your relays before more copies spread.
 
 ### Browse
 
@@ -475,6 +475,59 @@ tests need neither Rust nor a relay.
    supported Emacs; then the GitHub repository and the r/emacs post, as
    decided below.
 
+Decided 2026-12-18, when building phase 8, all as recommended:
+
+1. **Keys before the release.** Once the r/emacs post is out, a
+   changed key breaks people's habits; before it, only the walkthroughs
+   know the keys. Gnus's summary binds `C` to cancelling an article,
+   Usenet's way of deleting your own post, and `D` to marking read
+   backward. **Decided:** deleting your own post moves from `D` to `C`,
+   and `D` is left unbound. Every other key stays; a wider review waits
+   for what people say, before MELPA.
+2. **The version.** Emacs's `version-to-list` refuses Kremvax's dotted
+   `0.1.0-alpha.1`, so the versions here are spelled `0.1.0-alpha2`.
+   **Decided:** first `0.1.0-alpha1`, the version already in the
+   header. Then, while building, it turned out that package-vc takes
+   the last commit that changed the `Version:` line as the last
+   release: what `use-package :vc` installs unless told otherwise, and
+   `C-u M-x package-vc-install` too. The line had said `0.1.0-alpha1`
+   since phase 1, so a release that kept it would install phase 1.
+   **Decided** (asked again): `0.1.0-alpha2`, set by the release
+   commit, which is tagged `v0.1.0-alpha2` when it's made; you push the
+   tag. In effect, alpha1 was phase 1. Every later release changes the
+   `Version:` line too. `0.1.0` comes when it goes to MELPA. No GitHub
+   Release page: the README is the page.
+3. **The screenshot.** **Decided:** GUI Emacs 30.2, `emacs -Q` with the
+   built-in `modus-operandi` theme, a thread list above a thread: trust
+   marks, a folded run of strangers, a muted post and new posts, from
+   the samples on a local relay. Made with `x-export-frames` and kept
+   as `docs/screenshot.png`, under about 150 KB.
+4. **`package-lint`.** It isn't built in, but decision 5 is about the
+   package, not the tools around it. **Decided:** `make lint` installs
+   it from MELPA into `.lint/`, which git ignores, and runs it; `make
+   all` stays offline. CI runs `make lint` once, on the newest Emacs.
+5. **The r/emacs post.** **Decided:** drafted for your approval, and
+   posted by you once you've tried phase 8, pushed, and CI is green.
+   Kremvax is built from source, as the README says; prebuilt binaries
+   follow in the main repository, with a comment in the thread when
+   they come.
+6. **Notes for the main repository.** Prebuilt binaries (section 6),
+   and a gap found in phase 7: `unmute thread ID` looks for the thread
+   first, so a muted thread whose first post isn't stored, which
+   `muted` lists, can't be unmuted. **Decided:** each is written up as
+   the brief for a session in the Kremvax repository, to start when you
+   want; nothing is filed publicly.
+7. **The walkthrough.** **Decided:** install from the checkout into a
+   clean Emacs (`package-vc-install-from-checkout`, with an
+   `--init-directory` of its own), start Emacs again to see the
+   autoloads work, then a tour of every screen on the samples. It's
+   dated like the others, and the README and the post link it as the
+   way to try kremvax.el without going public. As built, that Emacs
+   also starts with `-q`: with no init file in the init directory,
+   package.el saved its list of installed packages into `~/.emacs`,
+   and Emacs loads a `~/.emacs` before anything else. Started again, it
+   takes `-f package-activate-all`, which `-q` otherwise skips.
+
 ## 6. Not in the first version
 
 - Importing a key you already have, relays and the profile beyond your
@@ -496,8 +549,8 @@ the r/emacs invitation much easier to accept.
 
 `kremvax.el` (one file until it grows past about 2,000 lines), `test/`
 (ERT tests, the stand-in `kremvax` and its recorded JSON), `docs/`
-(this design and the walkthroughs), `README.md`, `LICENSE`, and later
-`.github/workflows/`.
+(this design, the walkthroughs and the README's screenshot),
+`README.md`, `LICENSE`, the `Makefile`, and `.github/workflows/`.
 
 Decided 2026-12-18, when building phase 6: `kremvax.el` stays one file
 through the release, though it is already past 2,000 lines. It keeps

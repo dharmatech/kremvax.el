@@ -6,18 +6,25 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Early alpha.** Seven of the eight phases of the first version are
-done: the groups you follow, a group's threads, reading a thread,
-trusting and muting from Emacs, writing, Browse, and People. The
-release comes next.
-See [the design](docs/design.md).
+**Alpha.** Version 0.1.0-alpha2 is the whole of the first version:
+the groups you follow, a group's threads, reading a thread, trusting
+and muting, writing, Browse, and People. Kremvax itself is alpha too,
+so expect changes. See [the design](docs/design.md).
+
+![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
+
+*A group's threads above one of them, made with Kremvax's sample
+people on a local relay: `✓` for people you trust, `✓ via` for people
+you trust through them, `!` for a copy of a trusted person's name, a
+muted person's post as one line, and runs of posts from people you
+don't know folded away.*
 
 kremvax.el is a thin front end. It runs the `kremvax` command with
 `--json` for each action and draws what it prints; it has no Nostr code
 of its own. Trust, reading modes and what to hide are all decided by
 Kremvax, in Rust.
 
-## What it does so far
+## What it does
 
 - **`M-x kremvax`:** the groups you follow, with their unread posts
   and what the reading mode hides. Offers to make an identity if you
@@ -41,7 +48,7 @@ Kremvax, in Rust.
   The draft opens in a buffer of its own, where `C-c C-c` sends it and
   `C-c C-k` throws it away. Your post shows at once, says `not sent
   yet` until a sync sends it, and a sync starts as soon as you send.
-  `D` deletes a post of yours.
+  `C` deletes a post of yours, as Gnus cancels an article.
 - **Browse,** with `B`: every group seen on your relays, as a tree of
   names such as `comp.lang.lisp`, with the threads and posts of the
   last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
@@ -67,7 +74,8 @@ in its header line.
 
 - **Emacs 29.1 or later.**
 - **Kremvax 0.1.0-alpha.8 or later,** for its command-line tool
-  `kremvax`. It is built from source, on Linux or macOS:
+  `kremvax`. There are no prebuilt binaries yet, so it is built from
+  source with Rust, on Linux or macOS:
 
   ```sh
   git clone https://github.com/dharmatech/kremvax
@@ -80,11 +88,22 @@ in its header line.
 
 ## Installing
 
-With Emacs 29 or later:
+kremvax.el isn't on MELPA yet. With Emacs 29 or later:
 
 ```text
 M-x package-vc-install RET https://github.com/dharmatech/kremvax.el RET
 ```
+
+`M-x package-vc-upgrade RET kremvax RET` fetches what's new later. Or,
+with `use-package` on Emacs 30 or later:
+
+```elisp
+(use-package kremvax
+  :vc (:url "https://github.com/dharmatech/kremvax.el"))
+```
+
+That installs the latest release; add `:rev :newest` for the latest
+commit.
 
 Or clone this repository and put it on your `load-path`:
 
@@ -101,12 +120,14 @@ Anything posted to a public relay can be read by anyone. When
 kremvax.el makes an identity, it asks whether to use the public relays
 or one you name.
 
-To try everything privately, the [walkthroughs](docs/walkthroughs/)
-run a relay on your own machine, fill it with sample people and
+To try everything privately, [the tour](docs/walkthroughs/2026-12-18-tour.md)
+runs a relay on your own machine, fills it with sample people and
 groups, a flood of a thousand strangers and someone copying a trusted
-person's name, and use a home under `/tmp`. Each says what to type and
-what you should see. They expect the Kremvax repository in
-`~/src/kremvax`.
+person's name, and uses a home under `/tmp`. It installs kremvax.el
+into an Emacs of its own, then goes through every screen, saying what
+to type and what you should see. The other
+[walkthroughs](docs/walkthroughs/) go deeper into each part. They
+expect the Kremvax repository in `~/src/kremvax`.
 
 `kremvax-home` points kremvax.el at another Kremvax home, as `--home`
 does for the command.
@@ -114,10 +135,11 @@ does for the command.
 ## An invitation
 
 This client is a demonstration, and an invitation to the Emacs
-community. Kremvax's main client is its graphical one; this one aims
-near it for its first version. Forks are welcome,
-and so are other Emacs clients: one with Nostr in Elisp, or a
-Gnus backend (`nnkremvax`). The `--json` output it relies on is
+community. Kremvax's main client is its graphical one; this one does
+what you'd do there every day, and leaves the rest (relays, your
+profile, importing a key) to the `kremvax` command. Forks are welcome,
+and so are other Emacs clients: one with Nostr in Elisp, or a Gnus
+backend (`nnkremvax`). The `--json` output it relies on is
 described in Kremvax's
 [docs/json-output.md](https://github.com/dharmatech/kremvax/blob/main/docs/json-output.md),
 and only grows by additions.
@@ -130,10 +152,19 @@ Bugs and ideas are welcome as issues here.
 make all
 ```
 
-byte-compiles `kremvax.el` with warnings as errors, runs `checkdoc`,
-and runs the tests. The tests run a stand-in for the `kremvax` program
-that prints JSON recorded from Kremvax, so they need neither Rust nor
-a relay.
+byte-compiles `kremvax.el` and its tests with warnings as errors, runs
+`checkdoc` on both, and runs the tests. The tests run a stand-in for
+the `kremvax` program that prints JSON recorded from Kremvax, so they
+need neither Rust nor a relay. CI runs them on Emacs 29.1, 29.4, 30.1
+and 30.2.
+
+```sh
+make lint
+```
+
+runs [package-lint](https://github.com/purcell/package-lint), which
+isn't built into Emacs: the first time, it fetches it from MELPA into
+`.lint/`.
 
 ## License
 

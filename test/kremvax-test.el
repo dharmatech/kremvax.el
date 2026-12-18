@@ -1470,7 +1470,8 @@ ANSWERS is an error."
     (should (eq (keymap-lookup kremvax-thread-mode-map key) #'kremvax-reply)))
   (dolist (key '("F" "R"))
     (should (eq (keymap-lookup kremvax-thread-mode-map key) #'kremvax-reply-with-quote)))
-  (should (eq (keymap-lookup kremvax-thread-mode-map "D") #'kremvax-delete-post))
+  (should (eq (keymap-lookup kremvax-thread-mode-map "C") #'kremvax-delete-post))
+  (should-not (keymap-lookup kremvax-thread-mode-map "D"))
   (should (eq (keymap-lookup kremvax-compose-mode-map "C-c C-c") #'kremvax-compose-send))
   (should (eq (keymap-lookup kremvax-compose-mode-map "C-c C-k") #'kremvax-compose-kill)))
 

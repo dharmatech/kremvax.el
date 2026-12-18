@@ -19,8 +19,9 @@ What they have in common:
   nothing goes to a public relay.
 - **Kremvax from its repository,** built in `~/src/kremvax` and put on
   your `PATH` for the session, and kremvax.el loaded from
-  `~/src/kremvax.el` into an `emacs -Q`, so your own Emacs setup stays
-  out of it.
+  `~/src/kremvax.el` into an `emacs -Q`, or installed from it into an
+  Emacs with a directory of its own, so your own Emacs setup stays out
+  of it.
 - **Notes at the end** from the people who tried it: what worked, what
   didn't, and what the walkthrough got wrong.
 
@@ -36,3 +37,4 @@ were written.
 | 2026-12-18 | [Writing](2026-12-18-writing.md): phase 5, new threads and replies, the draft buffer, `not sent yet`, deleting your own post | Phase 5, on top of `928aea0`; Kremvax v0.1.0-alpha.8 |
 | 2026-12-18 | [Browse](2026-12-18-browse.md): phase 6, the tree of groups, scanning in the background, looking into a group, subscribing, relays that aren't reached | Phase 6, on top of `3ceced1`; Kremvax v0.1.0-alpha.8 |
 | 2026-12-18 | [People](2026-12-18-people.md): phase 7, whom you trust and through whom, trusting by key or by name, a name two people use, the trust depth, undoing from each line | Phase 7, on top of `3b46180`; Kremvax v0.1.0-alpha.8 |
+| 2026-12-18 | [Installing, and a tour](2026-12-18-tour.md): phase 8, the release; installing as a package into an Emacs of its own, then every screen, from making an identity to People. Start here if you're new | Phase 8, on top of `7e0f568`; kremvax.el 0.1.0-alpha2; Kremvax v0.1.0-alpha.8 |

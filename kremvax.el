@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha1
+;; Version: 0.1.0-alpha2
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -121,8 +121,8 @@ next sync."
 ;;;; Text from other people
 
 (defconst kremvax--unsafe-characters
-  (rx (any (0 . 8) (11 . 31) (127 . 159)
-           #x200e #x200f (#x202a . #x202e) (#x2066 . #x2069)))
+  (rx (char (0 . 8) (11 . 31) (127 . 159)
+            #x200e #x200f (#x202a . #x202e) (#x2066 . #x2069)))
   "Characters taken out of text from other people.
 These are the control characters other than tab and newline, and the
 bidirectional controls, as `kremvax' takes out of its own text output.")
@@ -1295,7 +1295,7 @@ kept apart, since the first post of a run can become a muted post.")
   "F" #'kremvax-reply-with-quote
   "R" #'kremvax-reply-with-quote
   "a" #'kremvax-post
-  "D" #'kremvax-delete-post
+  "C" #'kremvax-delete-post
   "w" #'kremvax-thread-copy-id
   "W" #'kremvax-thread-copy-npub
   "/" #'kremvax-reading-mode
@@ -1317,7 +1317,8 @@ post.
 To write, as in Gnus: f or r replies to the post at point, F or R
 replies quoting it, and \\[kremvax-post] starts a new thread in this group.  Your
 post shows at once, and says not sent yet until a sync sends it.
-\\[kremvax-delete-post] deletes your own post at point, after asking.
+\\[kremvax-delete-post] deletes your own post at point, after asking, as Gnus
+cancels an article.
 
 \\{kremvax-thread-mode-map}"
   :interactive nil
@@ -2789,8 +2790,8 @@ TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
          (others (append (alist-get 'through_others trusted) nil))
          (distrusted (mapcar (lambda (entry) (alist-get 'person entry))
                              (alist-get 'distrusted trusted)))
-         (authors (mapcar (lambda (entry) (alist-get 'author entry))
-                          (alist-get 'authors (cdr kremvax--people))))
+         (muted-people (mapcar (lambda (entry) (alist-get 'author entry))
+                               (alist-get 'authors (cdr kremvax--people))))
          (threads (append (alist-get 'threads (cdr kremvax--people)) nil))
          (width (min 30 (seq-reduce (lambda (width person)
                                       (max width (+ (string-width (kremvax--person-name person))
@@ -2827,14 +2828,14 @@ TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
          (kremvax--people-hint "Nobody.  \\[kremvax-distrust-author] on someone here or on a post marks them as someone you don\\='t trust."))
        (insert "\n")
        (funcall heading "Muted, kept on this machine")
-       (dolist (person authors)
+       (dolist (person muted-people)
          (insert (kremvax--people-person-line
                   'muted person width
                   ;; Their trust mark; the ! is beside their name.
                   (kremvax--person-marks (cons '(shares_trusted_name) person)))))
        (dolist (thread threads)
          (insert (kremvax--people-thread-line thread)))
-       (unless (or authors threads)
+       (unless (or muted-people threads)
          (kremvax--people-hint "Nothing.  \\[kremvax-mute-author] on a post mutes its author, and \\[kremvax-mute-thread] its thread."))))))
 
 (defun kremvax--people-draw ()
