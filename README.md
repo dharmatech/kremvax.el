@@ -6,9 +6,10 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Early alpha.** Four of the eight phases of the first version are
-done: the groups you follow, a group's threads, reading a thread, and
-trusting and muting from Emacs. Writing, Browse and People come next.
+**Early alpha.** Five of the eight phases of the first version are
+done: the groups you follow, a group's threads, reading a thread,
+trusting and muting from Emacs, and writing. Browse and People come
+next.
 See [the design](docs/design.md).
 
 kremvax.el is a thin front end. It runs the `kremvax` command with
@@ -35,12 +36,20 @@ Kremvax, in Rust.
   trust, `m` to mute them, and `M` to mute the thread. Pressed again,
   each undoes it. If you trust someone with the name of a person you
   already trust, you are warned.
+- **Writing:** `a` starts a new thread, and in a thread `f` or `r`
+  replies to the post at point, or `F` or `R` quoting it, as in Gnus.
+  The draft opens in a buffer of its own, where `C-c C-c` sends it and
+  `C-c C-k` throws it away. Your post shows at once, says `not sent
+  yet` until a sync sends it, and a sync starts as soon as you send.
+  `D` deletes a post of yours.
 - **Gnus's keys:** `n` and `p` to what is unread, `^` to a post's
   parent, and `SPC` to read on through every thread with unread posts,
   then on to the next group.
-- **Syncing in the background,** with `g`, and when it starts.
+- **Syncing in the background,** with `g`, when it starts, and after
+  you post.
 
-Press `?` in any Kremvax buffer for its keys.
+Press `?` in any Kremvax buffer for its keys; a draft shows its own
+in its header line.
 
 ## What you need
 

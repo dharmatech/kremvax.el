@@ -11,9 +11,15 @@
 #   NAME.sleep   seconds to wait first
 #
 # A reply named NAME.once is given once, before NAME.
+#
+# Given `--file -', it keeps what it reads on standard input in
+# $KREMVAX_STAND_IN/input.
 
 dir=${KREMVAX_STAND_IN:?KREMVAX_STAND_IN is not set}
 printf '%s\n' "$*" >> "$dir/calls"
+case " $* " in
+  *" --file - "*) cat > "$dir/input" ;;
+esac
 
 while [ $# -gt 0 ]; do
   case $1 in

@@ -1405,5 +1405,352 @@ ANSWERS is an error."
                    (list (concat "--json unmute author " (make-string 63 ?0) "1")
                          (concat "--json mute thread " (make-string 63 ?0) "1"))))))
 
+;;;; Writing
+;;
+;; show-before.json is a thread of Guy Steele's with one reply, by Kaz
+;; Ito.  show-reply.json has alice's reply to Kaz Ito too, not sent
+;; yet; show-sent.json, after a sync sent it; show-deleted.json, after
+;; alice deleted it.
+
+(defconst kremvax-test--guy-thread
+  "11b51b5511a24a75963727ecc29d1796ef55ba06a692a5fa976a32684f400799"
+  "The id of the thread in show-before.json.")
+
+(defconst kremvax-test--kaz-reply
+  "7885d9af65430bbfda0aa34240ce5414262bdc0809054047409713f2fdc56af6"
+  "The id of Kaz Ito's reply in show-before.json.")
+
+(defconst kremvax-test--my-reply
+  "1c84c99d97dc326c5a6b55d9646e94e3c4c8d1993b203dfed1cc93ff0638059f"
+  "The id of alice's reply in show-reply.json.")
+
+(defconst kremvax-test--my-thread
+  "df57db0b23cd73d223a4467552a4282e3d924c14b7cbe5bc0864d826a6ce9b3a"
+  "The id of the thread in post.json.")
+
+(defconst kremvax-test--quoted
+  (concat "Subject: Explaining the condition system to a Java programmer\n\n"
+          "Kaz Ito wrote:\n"
+          "> The handler runs *before* the stack unwinds. Start there.\n\n")
+  "The draft in reply-draft.json.")
+
+(defun kremvax-test--input ()
+  "What the stand-in last read on standard input."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name "input" kremvax-test--dir))
+    (buffer-string)))
+
+(defun kremvax-test--drafts ()
+  "The draft buffers."
+  (seq-filter (lambda (buffer)
+                (with-current-buffer buffer
+                  (derived-mode-p 'kremvax-compose-mode)))
+              (buffer-list)))
+
+(defun kremvax-test--draft ()
+  "Go to the draft buffer, which must be the only one."
+  (let ((drafts (kremvax-test--drafts)))
+    (should (= (length drafts) 1))
+    (set-buffer (car drafts))))
+
+(ert-deftest kremvax-test-writing-keys ()
+  (dolist (map (list kremvax-groups-mode-map kremvax-threads-mode-map
+                     kremvax-thread-mode-map))
+    (should (eq (keymap-lookup map "a") #'kremvax-post)))
+  (dolist (key '("f" "r"))
+    (should (eq (keymap-lookup kremvax-thread-mode-map key) #'kremvax-reply)))
+  (dolist (key '("F" "R"))
+    (should (eq (keymap-lookup kremvax-thread-mode-map key) #'kremvax-reply-with-quote)))
+  (should (eq (keymap-lookup kremvax-thread-mode-map "D") #'kremvax-delete-post))
+  (should (eq (keymap-lookup kremvax-compose-mode-map "C-c C-c") #'kremvax-compose-send))
+  (should (eq (keymap-lookup kremvax-compose-mode-map "C-c C-k") #'kremvax-compose-kill)))
+
+(ert-deftest kremvax-test-post-from-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (kremvax-test--reply "post" (kremvax-test--json "post-draft"))
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-min))
+      (call-interactively #'kremvax-post))
+    (should (equal (car (last (kremvax-test--calls))) "--json post comp.lang.lisp --draft"))
+    (kremvax-test--draft)
+    (should (equal (buffer-name) "*kremvax new thread in comp.lang.lisp*"))
+    (should (eq (window-buffer) (current-buffer)))
+    (should (equal (buffer-string) "Group: comp.lang.lisp\nSubject: \n\n"))
+    ;; Point waits after the empty Subject.
+    (should (equal (buffer-substring (line-beginning-position) (point)) "Subject: "))
+    (should (eolp))
+    (should-not (buffer-modified-p))
+    (should (equal (kremvax--compose-header)
+                   " New thread in comp.lang.lisp · C-c C-c sends it · C-c C-k throws it away"))
+    (insert "Restarts?")
+    (font-lock-ensure)
+    (should (eq (get-text-property 1 'face) 'kremvax-header))
+    (should-not (get-text-property 8 'face))
+    (should (eq (get-text-property (1- (point)) 'face) 'kremvax-subject))))
+
+(ert-deftest kremvax-test-post-no-group ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (kremvax-test--reply "post" (kremvax-test--json "post-draft-no-group"))
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-max))
+      (call-interactively #'kremvax-post))
+    (should (equal (car (last (kremvax-test--calls))) "--json post --draft"))
+    (kremvax-test--draft)
+    (should (equal (buffer-name) "*kremvax new thread*"))
+    (should (equal (buffer-substring (line-beginning-position) (point)) "Group: "))
+    (should (= (line-number-at-pos) 1))))
+
+(ert-deftest kremvax-test-post-send ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "threads" (kremvax-test--thread-list "comp.lang.lisp" '("abc" 1)))
+    (kremvax)
+    (kremvax-threads "comp.lang.lisp")
+    (kremvax-test--reply "post.once" (kremvax-test--json "post-draft"))
+    (kremvax-test--reply "post" (kremvax-test--json "post"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent"))
+    (with-current-buffer "*kremvax: comp.lang.lisp*"
+      (call-interactively #'kremvax-post))
+    (kremvax-test--draft)
+    (insert "Restarts in Emacs Lisp?")
+    (goto-char (point-max))
+    (insert "Does Emacs Lisp have anything like restarts?\n")
+    (kremvax-test--reply "threads" (kremvax-test--thread-list
+                                    "comp.lang.lisp" '("abc" 1) (list kremvax-test--my-thread 0)))
+    (should (equal (kremvax-test--messages
+                     (kremvax-compose-send)
+                     (kremvax-test--wait-for-sync))
+                   '("Posted \"Restarts in Emacs Lisp?\" in comp.lang.lisp; syncing to send it"
+                     "Synced: 0 new, 2 sent")))
+    (should (equal (kremvax-test--input)
+                   (concat "Group: comp.lang.lisp\nSubject: Restarts in Emacs Lisp?\n\n"
+                           "Does Emacs Lisp have anything like restarts?\n")))
+    ;; The Group header decides, so the group isn't on the command line.
+    (let ((calls (cdr (member "--json post comp.lang.lisp --draft" (kremvax-test--calls)))))
+      (should (equal (car calls) "--json post --file -"))
+      (should (member "--json threads comp.lang.lisp" calls))
+      (should (member "--json sync" calls)))
+    (should-not (kremvax-test--drafts))
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    (with-current-buffer "*kremvax: comp.lang.lisp*"
+      (should (equal (get-text-property (line-beginning-position) 'kremvax-thread)
+                     kremvax-test--my-thread))
+      (should (= (window-point) (point))))))
+
+(ert-deftest kremvax-test-post-no-sync ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "post.once" (kremvax-test--json "post-draft"))
+    (kremvax-test--reply "post" (kremvax-test--json "post"))
+    (kremvax-post "comp.lang.lisp")
+    (kremvax-test--draft)
+    (insert "Restarts in Emacs Lisp?\n\nDoes Emacs Lisp have anything like restarts?")
+    (let ((kremvax-sync-after-post nil))
+      (should (equal (kremvax-test--messages (kremvax-compose-send))
+                     '("Posted \"Restarts in Emacs Lisp?\" in comp.lang.lisp; it goes to your relays with the next sync (g)"))))
+    (should-not (kremvax--syncing-p))
+    (should-not (member "--json sync" (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-post-draft-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "post.once" (kremvax-test--json "post-draft"))
+    (kremvax-test--reply "post" (kremvax-test--json "draft-subject") 1)
+    (kremvax-post "comp.lang.lisp")
+    (kremvax-test--draft)
+    (goto-char (point-max))
+    (insert "No subject.\n")
+    (let ((err (should-error (kremvax-compose-send) :type 'user-error)))
+      (should (equal (cadr err) "Not sent: a new thread needs a subject")))
+    ;; The draft stays, as it was.
+    (kremvax-test--draft)
+    (should (equal (buffer-string) "Group: comp.lang.lisp\nSubject: \n\nNo subject.\n"))
+    (should (eq (window-buffer) (current-buffer)))
+    (kremvax-test--reply "post" (kremvax-test--json "post-bad-group") 1)
+    (let ((err (should-error (kremvax-compose-send) :type 'user-error)))
+      (should (equal (cadr err) "Not sent: character ' ' is not allowed")))
+    (kremvax-test--reply "post" (kremvax-test--json "not-initialized") 1)
+    (let ((err (should-error (kremvax-compose-send) :type 'user-error)))
+      (should (equal (cadr err)
+                     "Not sent: Kremvax has no identity here yet: M-x kremvax offers to make one")))
+    (kremvax-test--draft)
+    (should-not (kremvax--syncing-p))))
+
+(ert-deftest kremvax-test-reply ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-before")
+    (kremvax-test--find "Kaz Ito")
+    (kremvax-test--reply "reply" (kremvax-test--json "reply-draft"))
+    (call-interactively #'kremvax-reply)
+    (should (equal (car (last (kremvax-test--calls)))
+                   (concat "--json reply " kremvax-test--kaz-reply " --draft")))
+    ;; As Gnus's followup: the subject, and an empty body.
+    (kremvax-test--draft)
+    (should (equal (buffer-name) "*kremvax reply to Kaz Ito*"))
+    (should (equal (buffer-string)
+                   "Subject: Explaining the condition system to a Java programmer\n\n"))
+    (should (eobp))
+    (should (equal (kremvax--compose-header)
+                   " Reply to Kaz Ito · C-c C-c sends it · C-c C-k throws it away"))
+    (kill-buffer)
+    (set-buffer "*kremvax thread*")
+    (call-interactively #'kremvax-reply-with-quote)
+    (kremvax-test--draft)
+    (should (equal (buffer-string) kremvax-test--quoted))
+    (should (eobp))
+    (font-lock-ensure)
+    (should (eq (get-text-property 1 'face) 'kremvax-header))
+    (should (eq (get-text-property 12 'face) 'kremvax-subject))
+    (kremvax-test--find "Kaz Ito wrote:")
+    (should-not (get-text-property (point) 'face))
+    (forward-line 1)
+    (should (eq (get-text-property (point) 'face) 'kremvax-quote))
+    (set-buffer "*kremvax thread*")
+    (goto-char (point-min))
+    (let ((err (should-error (kremvax-reply) :type 'user-error)))
+      (should (equal (cadr err) "No post here")))))
+
+(ert-deftest kremvax-test-reply-send ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-before")
+    (kremvax-test--find "Kaz Ito")
+    (kremvax-test--reply "reply.once" (kremvax-test--json "reply-draft"))
+    (kremvax-test--reply "reply" (kremvax-test--json "reply"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-reply"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent") nil nil 0.3)
+    (kremvax-reply-with-quote)
+    (kremvax-test--draft)
+    (insert "And that is what makes restarts possible.\n")
+    (should (equal (kremvax-test--messages (kremvax-compose-send))
+                   '("Posted your reply in \"Explaining the condition system to a Java programmer\"; syncing to send it")))
+    (should (equal (kremvax-test--input)
+                   (concat kremvax-test--quoted "And that is what makes restarts possible.\n")))
+    (should (member (concat "--json reply " kremvax-test--kaz-reply " --file -")
+                    (kremvax-test--calls)))
+    (should-not (kremvax-test--drafts))
+    ;; Your reply shows at once, not sent yet, with point on it.
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax thread*"
+      (should (looking-at-p "alice · [-0-9: ]+ · not sent yet$"))
+      (should (equal (kremvax-test--post-id) kremvax-test--my-reply))
+      (should (= (window-point) (point))))
+    ;; The sync sends it, and the thread is drawn again without the note.
+    (kremvax-test--reply "show" (kremvax-test--json "show-sent"))
+    (kremvax-test--wait-for-sync)
+    (with-current-buffer "*kremvax thread*"
+      (should (looking-at-p "alice · [-0-9: ]+$"))
+      (should-not (string-search "not sent yet" (buffer-string))))))
+
+(ert-deftest kremvax-test-compose-kill ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-before")
+    (kremvax-test--find "Kaz Ito")
+    (kremvax-test--reply "reply" (kremvax-test--json "reply-draft"))
+    (kremvax-reply-with-quote)
+    (kremvax-test--draft)
+    ;; Nothing written: no question.
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-compose-kill)))
+                   '("Draft thrown away; nothing was posted")))
+    (should-not (kremvax-test--drafts))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (set-buffer "*kremvax thread*")
+    (kremvax-reply-with-quote)
+    (kremvax-test--draft)
+    (insert "Not sure yet.")
+    (kremvax-test--asking (list nil)
+      (kremvax-compose-kill))
+    (should (equal kremvax-test--questions '("Throw this draft away? ")))
+    (kremvax-test--draft)
+    (kremvax-test--asking (list t)
+      (kremvax-compose-kill))
+    (should-not (kremvax-test--drafts))
+    (should-not (seq-find (lambda (call) (string-search "--file" call))
+                          (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-post-words ()
+  (should (equal (kremvax--post-words '((body . "Kaz Ito wrote:\n> Start there.\n\nAnd that.")))
+                 "\"And that.\""))
+  (should (equal (kremvax--post-words
+                  '((body . "Note: this is mine,\nand it runs on and on past fifty characters, see")))
+                 "\"Note: this is mine, and it runs on and on past fi…\""))
+  (should (equal (kremvax--post-words `((body . "> only a quote") (created_at . 1000)))
+                 (format-time-string "of %Y-%m-%d %H:%M" 1000))))
+
+(ert-deftest kremvax-test-delete ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-sent")
+    (kremvax-test--find "alice")
+    (kremvax-test--reply "delete" (kremvax-test--json "delete"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-deleted"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages
+                       (call-interactively #'kremvax-delete-post)
+                       (kremvax-test--wait-for-sync)))
+                   '("Deleted your post; syncing to ask your relays to delete it"
+                     "Synced: 5 new")))
+    (should (equal kremvax-test--questions
+                   '("Delete your post \"And that is what makes restarts possible.\"? ")))
+    (should (equal (seq-drop (kremvax-test--calls) 2)
+                   (list (concat "--json delete " kremvax-test--my-reply " --yes")
+                         (concat "--json show " kremvax-test--guy-thread)
+                         "--json sync"
+                         (concat "--json show " kremvax-test--guy-thread))))
+    ;; Point stays on the post, now deleted.
+    (should (looking-at-p "alice · [-0-9: ]+\n"))
+    (should (equal (kremvax-test--post-id) kremvax-test--my-reply))
+    (forward-line 1)
+    (should (looking-at-p "(deleted)$"))))
+
+(ert-deftest kremvax-test-delete-no-sync ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-sent")
+    (kremvax-test--find "alice")
+    (kremvax-test--reply "delete" (kremvax-test--json "delete"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-deleted"))
+    (let ((kremvax-sync-after-post nil))
+      (should (equal (kremvax-test--asking (list t)
+                       (kremvax-test--messages (kremvax-delete-post)))
+                     '("Deleted your post here; your relays are asked to delete it at the next sync (g)"))))
+    (should-not (kremvax--syncing-p))))
+
+(ert-deftest kremvax-test-delete-refused ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-sent")
+    ;; Asked, and told no.
+    (kremvax-test--find "alice")
+    (kremvax-test--asking (list nil)
+      (kremvax-delete-post))
+    (should (= (length kremvax-test--questions) 1))
+    ;; Someone else's post: no question.
+    (kremvax-test--find "Kaz Ito")
+    (let ((err (should-error (kremvax-test--asking nil (kremvax-delete-post))
+                             :type 'user-error)))
+      (should (equal (cadr err) "That's Kaz Ito's post: you can only delete your own")))
+    (goto-char (point-min))
+    (let ((err (should-error (kremvax-delete-post) :type 'user-error)))
+      (should (equal (cadr err) "No post here")))
+    (should (= (length (kremvax-test--calls)) 2))
+    ;; Should Kremvax disagree that the post is yours, it says so.
+    (kremvax-test--find "alice")
+    (kremvax-test--reply "delete" (kremvax-test--json "not-your-post") 1)
+    (let ((err (should-error (kremvax-test--asking (list t) (kremvax-delete-post))
+                             :type 'user-error)))
+      (should (equal (cadr err) "You can only delete your own posts")))
+    (should-not (kremvax--syncing-p))))
+
+(ert-deftest kremvax-test-delete-deleted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-deleted")
+    (kremvax-test--find "alice")
+    (let ((err (should-error (kremvax-test--asking nil (kremvax-delete-post))
+                             :type 'user-error)))
+      (should (equal (cadr err) "That post is deleted already")))))
+
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

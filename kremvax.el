@@ -66,6 +66,12 @@ otherwise Kremvax's usual home."
   "Whether \\[kremvax] starts a sync in the background when it starts."
   :type 'boolean)
 
+(defcustom kremvax-sync-after-post t
+  "Whether to sync in the background after you post or delete a post.
+The sync sends it to your relays at once.  Otherwise it waits for the
+next sync."
+  :type 'boolean)
+
 (defcustom kremvax-indent 2
   "How many columns each level of replies is indented in a thread."
   :type 'natnum)
@@ -102,6 +108,9 @@ otherwise Kremvax's usual home."
 
 (defface kremvax-code '((t :inherit font-lock-constant-face))
   "Face for code in a post: `inline' and in fenced blocks.")
+
+(defface kremvax-header '((t :inherit font-lock-keyword-face))
+  "Face for the names of a draft's headers: Group and Subject.")
 
 (defconst kremvax-minimum-version "0.1.0-alpha.8"
   "The first Kremvax release this package works with.")
@@ -187,9 +196,11 @@ when it printed an error, and `error' when it printed no JSON."
                (if (integerp status) (format "exit status %d" status) status)
                (kremvax--first-line errors output))))))
 
-(defun kremvax--call (args)
+(defun kremvax--call (args &optional input)
   "Run `kremvax' with ARGS and wait for it.
-Return its exit status, standard output and standard error, as a list."
+INPUT, a string, is given to it on standard input; without it,
+standard input is empty.  Return its exit status, standard output and
+standard error, as a list."
   (let ((program (kremvax--program))
         (errors (make-temp-file "kremvax-errors"))
         (default-directory (expand-file-name "~/"))
@@ -197,8 +208,11 @@ Return its exit status, standard output and standard error, as a list."
         (coding-system-for-write 'utf-8-unix))
     (unwind-protect
         (with-temp-buffer
-          (let ((status (apply #'call-process program nil (list t errors) nil
-                               (kremvax--arguments args))))
+          (let ((status (if input
+                            (apply #'call-process-region input nil program nil
+                                   (list t errors) nil (kremvax--arguments args))
+                          (apply #'call-process program nil (list t errors) nil
+                                 (kremvax--arguments args)))))
             (list status
                   (buffer-substring-no-properties (point-min) (point-max))
                   (with-temp-buffer
@@ -210,6 +224,12 @@ Return its exit status, standard output and standard error, as a list."
   "Run `kremvax --json ARGS' and return what it printed, parsed.
 Signal `kremvax-error' when it printed an error."
   (apply #'kremvax--parse args (kremvax--call args)))
+
+(defun kremvax--run-with-input (input &rest args)
+  "Run `kremvax --json ARGS' with INPUT on standard input.
+Return what it printed, parsed.  Signal `kremvax-error' when it
+printed an error."
+  (apply #'kremvax--parse args (kremvax--call args input)))
 
 (defun kremvax--run-async (args callback on-error)
   "Run `kremvax --json ARGS' in the background, and return its process.
@@ -275,6 +295,7 @@ with the error if it failed."
          "You have no relays: add one with `kremvax relay add URL' in a terminal")
         ("sync_first"
          "Kremvax must fetch your profile and trust list from your relays before it changes them: sync first")
+        ("not_your_post" "You can only delete your own posts")
         ("unreached"
          (concat "No relay could be reached: "
                  (kremvax--relay-problems (alist-get 'relays data))))
@@ -596,12 +617,14 @@ Return nil, and stay, if there is none."
   "u" #'kremvax-unsubscribe
   "U" #'kremvax-subscribe
   "j" #'kremvax-threads
+  "a" #'kremvax-post
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync)
 
 (define-derived-mode kremvax-groups-mode special-mode "Kremvax"
   "Major mode for Kremvax's groups buffer, the groups you follow.
 Each line is a group, with the number of posts you haven't read.
+\\<kremvax-groups-mode-map>\\[kremvax-post] starts a new thread in the group on this line.
 
 \\{kremvax-groups-mode-map}"
   :interactive nil
@@ -878,6 +901,7 @@ and `muted', the threads you muted.")
   "m" #'kremvax-mute-author
   "M" #'kremvax-mute-thread
   "u" #'kremvax-threads-toggle-subscription
+  "a" #'kremvax-post
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync
   "q" #'kremvax-threads-quit)
@@ -893,6 +917,8 @@ people you don't know, and threads you muted, are folded at the end.
 person who started it: \\[kremvax-trust-author] trusts them, \\[kremvax-distrust-author] marks them as someone you
 don't trust, \\[kremvax-mute-author] mutes them, and \\[kremvax-mute-thread] mutes the thread.  Pressed again,
 each undoes what it did.  Every Kremvax buffer redraws after each.
+
+\\[kremvax-post] starts a new thread in this group.
 
 \\{kremvax-threads-mode-map}"
   :interactive nil
@@ -1135,6 +1161,12 @@ kept apart, since the first post of a run can become a muted post.")
   "x" #'kremvax-distrust-author
   "m" #'kremvax-mute-author
   "M" #'kremvax-mute-thread
+  "f" #'kremvax-reply
+  "r" #'kremvax-reply
+  "F" #'kremvax-reply-with-quote
+  "R" #'kremvax-reply-with-quote
+  "a" #'kremvax-post
+  "D" #'kremvax-delete-post
   "w" #'kremvax-thread-copy-id
   "W" #'kremvax-thread-copy-npub
   "/" #'kremvax-reading-mode
@@ -1152,6 +1184,11 @@ The keys for trust and mutes act on the post at point and its author:
 them, and \\[kremvax-mute-thread] mutes the whole thread.  Pressed again, each undoes what it
 did.  Every Kremvax buffer redraws after each, and point stays on the
 post.
+
+To write, as in Gnus: f or r replies to the post at point, F or R
+replies quoting it, and \\[kremvax-post] starts a new thread in this group.  Your
+post shows at once, and says not sent yet until a sync sends it.
+\\[kremvax-delete-post] deletes your own post at point, after asking.
 
 \\{kremvax-thread-mode-map}"
   :interactive nil
@@ -1821,6 +1858,266 @@ Mutes are kept on this machine: nothing is published."
                    ('(nil nil) (format "The thread %s was already muted" subject))
                    ('(t t) (format "Unmuted the thread %s" subject))
                    (_ (format "The thread %s wasn't muted" subject))))))))
+
+;;;; Writing
+
+(defvar-local kremvax--draft-command nil
+  "The `kremvax' command that sends this draft, without `--file -'.
+It is (\"post\") for a new thread, whose Group header says where it
+goes, or (\"reply\" POST) for a reply to the post POST.")
+
+(defvar-local kremvax--draft-start nil
+  "This draft as it was when it was started.
+\\<kremvax-compose-mode-map>\\[kremvax-compose-kill] asks before throwing it away only when it changed.")
+
+(defvar-local kremvax--draft-what nil
+  "What this draft is, for its header line, such as \"Reply to Kaz Ito\".")
+
+(defvar-keymap kremvax-compose-mode-map
+  :doc "Keys in a Kremvax draft."
+  "C-c C-c" #'kremvax-compose-send
+  "C-c C-k" #'kremvax-compose-kill)
+
+(defun kremvax--headers-end ()
+  "Where this draft's headers end: its first blank line, or its end."
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^[ \t]*$" nil t)
+        (match-beginning 0)
+      (point-max))))
+
+(defun kremvax--match-header (limit)
+  "Find the next header of this draft before LIMIT, for font lock.
+Group 1 is the header's name and colon, and group 2 its value."
+  (let ((end (min limit (kremvax--headers-end))))
+    (and (< (point) end)
+         (re-search-forward "^\\([A-Za-z-]+:\\)\\(.*\\)$" end t))))
+
+(defvar kremvax-compose-font-lock-keywords
+  '((kremvax--match-header
+     (1 'kremvax-header)
+     (2 (and (string-equal-ignore-case (match-string 1) "subject:") 'kremvax-subject)
+        nil t))
+    ("^>.*" 0 'kremvax-quote))
+  "What font lock shows in a Kremvax draft: headers, and quoted lines.")
+
+(define-derived-mode kremvax-compose-mode text-mode "Kremvax Draft"
+  "Major mode for writing a Kremvax post: a new thread or a reply.
+A draft is a few headers, a blank line, then the body, which is plain
+text; start a line with > to quote.  A new thread has a Group header,
+which says where it goes, and a Subject.  A reply has only a Subject,
+which you may change, and goes to the group of its thread.
+
+\\<kremvax-compose-mode-map>\\[kremvax-compose-send] sends the draft and closes it.  Your post shows at once in
+the Kremvax buffers, and says not sent yet until a sync sends it to
+your relays; one starts at once when `kremvax-sync-after-post' is
+set.  If Kremvax can't post the draft (with no subject, say), it says
+why, and the draft stays open.  \\[kremvax-compose-kill] throws the draft away.
+
+\\{kremvax-compose-mode-map}"
+  :interactive nil
+  (setq-local font-lock-defaults '(kremvax-compose-font-lock-keywords t))
+  (setq-local header-line-format '(:eval (kremvax--compose-header))))
+
+(defun kremvax--compose-header ()
+  "The header line of a draft."
+  (string-replace
+   "%" "%%"
+   (concat " " kremvax--draft-what " · "
+           (substitute-command-keys
+            "\\<kremvax-compose-mode-map>\\[kremvax-compose-send] sends it · \\[kremvax-compose-kill] throws it away"))))
+
+(defun kremvax--compose (draft command what)
+  "Show DRAFT, the text `kremvax' started a draft with, in a new buffer.
+COMMAND is the `kremvax' command that sends it, without `--file -',
+and WHAT says what it is, such as \"Reply to Kaz Ito\".  Point waits
+at the first header with no value, or else at the end."
+  (let ((buffer (generate-new-buffer
+                 (format "*kremvax %s%s*" (downcase (substring what 0 1)) (substring what 1)))))
+    (with-current-buffer buffer
+      (kremvax-compose-mode)
+      (insert (kremvax--clean draft))
+      (setq kremvax--draft-command command
+            kremvax--draft-start (buffer-string)
+            kremvax--draft-what what)
+      (set-buffer-modified-p nil)
+      (goto-char (point-min))
+      (unless (re-search-forward "^[A-Za-z-]+:[ \t]*$" (kremvax--headers-end) t)
+        (goto-char (point-max))))
+    (pop-to-buffer-same-window buffer)))
+
+(defun kremvax--group-here ()
+  "The group for a new thread started here, or nil if there is none.
+That is the group on this line in the groups buffer, or the group of
+this thread list or thread."
+  (cond ((derived-mode-p 'kremvax-groups-mode) (kremvax--group-at-point))
+        ((derived-mode-p 'kremvax-threads-mode) kremvax--group)
+        ((derived-mode-p 'kremvax-thread-mode) (alist-get 'group kremvax--show))))
+
+(defun kremvax-post (&optional group)
+  "Start a new thread in GROUP, in a buffer of its own.
+Interactively, GROUP is the group on this line in the groups buffer,
+or the group of this thread list or thread.  Without one, the draft's
+Group header waits for you to fill it in.  The header decides where
+the thread goes."
+  (interactive (list (kremvax--group-here))
+               kremvax-groups-mode kremvax-threads-mode kremvax-thread-mode)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let ((result (apply #'kremvax--run "post" (append (and group (list group))
+                                                       '("--draft")))))
+      (kremvax--compose (alist-get 'draft result) '("post")
+                        (if group
+                            (concat "New thread in " (kremvax--clean-line group))
+                          "New thread")))))
+
+(defun kremvax--headers-only (draft)
+  "DRAFT with its headers and the blank line after them, but no body."
+  (if (string-match "\n[ \t]*\n" draft)
+      (substring draft 0 (match-end 0))
+    draft))
+
+(defun kremvax--reply (quote)
+  "Start a reply to the post at point, quoting it if QUOTE."
+  (let* ((post (or (kremvax--post-at-point) (user-error "No post here")))
+         (id (alist-get 'id post))
+         (draft (alist-get 'draft (kremvax--with-errors
+                                    (kremvax--run "reply" id "--draft")))))
+    (kremvax--compose (if quote draft (kremvax--headers-only draft))
+                      (list "reply" id)
+                      (concat "Reply to " (kremvax--person-name (alist-get 'author post))))))
+
+(defun kremvax-reply ()
+  "Reply to the post at point, in a buffer of its own.
+The draft starts with the thread's subject and an empty body, as
+Gnus's followup does; F or R quotes the post instead."
+  (interactive nil kremvax-thread-mode)
+  (kremvax--reply nil))
+
+(defun kremvax-reply-with-quote ()
+  "Reply to the post at point, quoting it, in a buffer of its own.
+The draft starts with the thread's subject and the post quoted, and
+point waits below the quote."
+  (interactive nil kremvax-thread-mode)
+  (kremvax--reply t))
+
+(defun kremvax--close-draft ()
+  "Kill this draft's buffer, and close its window as `quit-window' does."
+  (let ((window (get-buffer-window (current-buffer))))
+    (if window
+        (quit-window t window)
+      (kill-buffer))))
+
+(defun kremvax--line-with (property value)
+  "The start of the first line whose PROPERTY is VALUE, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((match (text-property-search-forward property value t)))
+      (and match (prop-match-beginning match)))))
+
+(defun kremvax--show-posted (posted)
+  "Put point on POSTED, from `kremvax post' or `kremvax reply', where it is drawn.
+That is the post in its thread's buffer, and its thread in its group's
+thread list, in the buffer and in each window showing it."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (let ((place (cond ((and (derived-mode-p 'kremvax-thread-mode)
+                               (equal kremvax--thread-id (alist-get 'thread posted)))
+                          (kremvax--line-with 'kremvax-post-start (alist-get 'id posted)))
+                         ((and (derived-mode-p 'kremvax-threads-mode)
+                               (equal kremvax--group (alist-get 'group posted)))
+                          (kremvax--line-with 'kremvax-thread (alist-get 'thread posted))))))
+        (when place
+          (goto-char place)
+          (dolist (window (get-buffer-window-list buffer nil t))
+            (set-window-point window place)))))))
+
+(defun kremvax--global-sync-key ()
+  "The key for `kremvax-sync' in the Kremvax buffers, for messages."
+  (substitute-command-keys "\\<kremvax-groups-mode-map>\\[kremvax-sync]"))
+
+(defun kremvax--sent (what)
+  "Say that WHAT was posted, then sync to send it.
+Without `kremvax-sync-after-post', say that it goes with the next sync."
+  (if kremvax-sync-after-post
+      (kremvax-sync (concat what "; syncing to send it"))
+    (message "%s; it goes to your relays with the next sync (%s)"
+             what (kremvax--global-sync-key))))
+
+(defun kremvax-compose-send ()
+  "Send this draft, close it, and redraw the Kremvax buffers.
+The post is kept here and shows at once, and goes to your relays with
+the next sync, which starts now if `kremvax-sync-after-post' is set.
+If Kremvax can't post the draft, it says why, and the draft stays."
+  (interactive nil kremvax-compose-mode)
+  (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
+         (posted (condition-case err
+                     (apply #'kremvax--run-with-input text
+                            (append kremvax--draft-command '("--file" "-")))
+                   (kremvax-error
+                    (user-error "Not sent: %s"
+                                (if (member (kremvax--error-kind err) '("draft" "error"))
+                                    (kremvax--clean-line (cadr err))
+                                  (kremvax--describe-error err))))))
+         (subject (kremvax--clean-line (alist-get 'subject posted))))
+    (kremvax--close-draft)
+    (kremvax--refresh-all)
+    (kremvax--show-posted posted)
+    (kremvax--sent (if (alist-get 'parent posted)
+                       (format "Posted your reply in \"%s\"" subject)
+                     (format "Posted \"%s\" in %s" subject
+                             (kremvax--clean-line (alist-get 'group posted)))))))
+
+(defun kremvax-compose-kill ()
+  "Throw this draft away, asking first if you wrote anything in it."
+  (interactive nil kremvax-compose-mode)
+  (when (or (equal (buffer-substring-no-properties (point-min) (point-max))
+                   kremvax--draft-start)
+            (y-or-n-p "Throw this draft away? "))
+    (kremvax--close-draft)
+    (message "Draft thrown away; nothing was posted")))
+
+(defun kremvax--post-words (post)
+  "The start of POST's own words, to tell which post it is.
+Quoted lines are left out, and so is a line such as \"Kaz Ito wrote:\"
+before them.  A post that only quotes is told by its time instead."
+  (let* ((lines (split-string (or (alist-get 'body post) "") "\n"))
+         (own (seq-remove #'string-blank-p
+                          (seq-keep (lambda (pair)
+                                      (let ((line (car pair)) (next (cadr pair)))
+                                        (unless (or (string-prefix-p ">" line)
+                                                    (and (string-suffix-p ":" line)
+                                                         (string-prefix-p ">" (or next ""))))
+                                          line)))
+                                    (seq-mapn #'list lines (append (cdr lines) '(nil)))))))
+    (if own
+        (concat "\"" (truncate-string-to-width
+                      (kremvax--clean-line (string-join own " ")) 50 nil nil "…")
+                "\"")
+      (format-time-string "of %Y-%m-%d %H:%M" (alist-get 'created_at post)))))
+
+(defun kremvax-delete-post ()
+  "Delete your own post at point, after asking.
+Kremvax deletes it here, and asks your relays to delete it at the
+next sync, which starts now if `kremvax-sync-after-post' is set.
+Copies may survive on relays that don't honor the request."
+  (interactive nil kremvax-thread-mode)
+  (let* ((post (or (kremvax--post-at-point) (user-error "No post here")))
+         (id (alist-get 'id post)))
+    (unless (alist-get 'mine post)
+      (user-error "That's %s's post: you can only delete your own"
+                  (kremvax--person-name (alist-get 'author post))))
+    (unless (alist-get 'body post)
+      (user-error "That post is deleted already"))
+    (when (y-or-n-p (format "Delete your post %s? "
+                            (kremvax--post-words post)))
+      (kremvax--with-errors
+        (kremvax--run "delete" id "--yes"))
+      (kremvax--refresh-all)
+      (if kremvax-sync-after-post
+          (kremvax-sync "Deleted your post; syncing to ask your relays to delete it")
+        (message "Deleted your post here; your relays are asked to delete it at the next sync (%s)"
+                 (kremvax--global-sync-key))))))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here

@@ -25,7 +25,8 @@ repository (Kremvax 0.1.0-alpha.8 or later).
   Browse; and a sixth, People, for trust and mutes.
 - **Gnus-like keys:** `n`/`p` to the next and previous unread, `SPC` to
   read on through everything new, `^` to a post's parent, `a` for a new
-  thread, `r` to reply, `g` to sync, `q` to go back.
+  thread, `f` or `r` to reply and `F` or `R` to reply quoting, `g` to
+  sync, `q` to go back.
 - **The same keys on a post wherever it is:** `t` trust its author, `x`
   don't trust them, `m` mute them, `M` mute the thread, `/` the reading
   mode. Each acts on a post id, so you never type a name.
@@ -152,7 +153,8 @@ marks posts as they scroll into view).
 | `^` | The post's parent |
 | `RET` | Show a folded run or a muted post |
 | `A` | Everything in the thread, or back to the reading mode |
-| `r`, `f` | Reply to the post at point |
+| `f`, `r` | Reply to the post at point, with only the subject |
+| `F`, `R` | Reply to the post at point, quoting it |
 | `a` | New thread in this group |
 | `t` | Trust the author, or stop trusting them (asks) |
 | `x` | Don't trust the author, or undo it (asks if you trust them yourself) |
@@ -179,18 +181,42 @@ trusts appear only after the next sync.
 
 ### Compose
 
-`a` runs `post GROUP --draft`, and `r` runs `reply POST --draft`. The
-draft goes into a buffer in `kremvax-compose-mode`, made from
-`text-mode`, with the `Group:` and `Subject:` headers in their own
-face. Point waits after `Subject: ` for a new thread, and below the
-quote for a reply.
+`a` runs `post GROUP --draft`, or `post --draft` in the groups buffer
+when point isn't on a group. `F` and `R` run `reply POST --draft`, and
+`f` and `r` keep only that draft's headers, as Gnus's followup quotes
+nothing. The draft goes into a buffer in `kremvax-compose-mode`, made
+from `text-mode`, with the `Group:` and `Subject:` headers in their
+own face, quoted lines in `kremvax-quote`, and the keys in the header
+line. Point waits at the first header with no value (after `Subject: `
+for a new thread), or else at the end, below the quote for a reply.
 
-- `C-c C-c` sends the buffer on standard input to `post GROUP --file -`
-  or `reply POST --file -`, closes it, and starts a sync in the
-  background, as the GUI does after you post.
-- A `draft` error (an empty subject, say) leaves the buffer open with
-  the message.
+- `C-c C-c` sends the buffer on standard input to `post --file -` or
+  `reply POST --file -`, closes it, redraws every Kremvax buffer with
+  point on the new post, and starts a sync in the background, as the
+  GUI does after you post, unless `kremvax-sync-after-post` is nil.
+- A `draft` error (an empty subject, say), or any other, leaves the
+  buffer open with the message: `Not sent: a new thread needs a
+  subject`.
 - `C-c C-k` throws the draft away, asking first if you wrote anything.
+- `D` in a thread deletes your own post at point with `delete POST
+  --yes`, after asking, and syncs as after posting. It refuses someone
+  else's post, or one already deleted, before asking; `not_your_post`
+  from Kremvax says the same.
+
+Decided 2026-12-18, when building phase 5:
+
+1. **The reply keys.** **Decided:** Gnus's way. `f` and `r` start a
+   reply with only its subject, and `F` and `R` quote the post, as
+   Kremvax's own draft does; the GUI and `kremvax reply` always quote.
+2. **Where a new thread goes.** **Decided:** the draft's `Group:`
+   header, as Newsgroups: in Gnus. The draft is sent with `post --file
+   -`, without GROUP: given both, Kremvax refuses a header that differs
+   from GROUP with a `usage` error, which kremvax.el would report as a
+   bug of its own.
+3. **A sync after `D`.** **Decided:** yes, as after posting, under the
+   same `kremvax-sync-after-post`. A deletion can't be undone anyway,
+   unlike a trust, and the request should reach your relays before
+   more copies spread.
 
 ### Browse
 
@@ -283,7 +309,7 @@ as a format string.
 | `kremvax-program` | `"kremvax"` | A name on `exec-path`, or a full path |
 | `kremvax-home` | nil | A directory, passed as `--home`. Nil uses `KREMVAX_HOME` if Emacs has it, else Kremvax's usual home |
 | `kremvax-sync-on-start` | t | Sync when `M-x kremvax` starts |
-| `kremvax-sync-after-post` | t | Sync after sending a post |
+| `kremvax-sync-after-post` | t | Sync after sending a post, or deleting one |
 | `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
 | `kremvax-indent` | 2 | Columns per level in a thread |
 | Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header` |
