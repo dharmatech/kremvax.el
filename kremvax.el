@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha2
+;; Version: 0.1.0-alpha3
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -39,6 +39,7 @@
 ;;; Code:
 
 (require 'seq)
+(require 'subr-x)
 (require 'text-property-search)
 (require 'goto-addr)
 

@@ -6,7 +6,7 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha2 is the whole of the first version:
+**Alpha.** Version 0.1.0-alpha3 is the whole of the first version:
 the groups you follow, a group's threads, reading a thread, trusting
 and muting, writing, Browse, and People. Kremvax itself is alpha too,
 so expect changes. See [the design](docs/design.md).

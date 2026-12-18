@@ -2,7 +2,7 @@
 
 Date: 2026-12-18. Status: designed, with the decisions in section 8
 taken as recommended. All eight phases of section 5 are built, the
-last being the release, 0.1.0-alpha2.
+last being the release, 0.1.0-alpha3.
 
 `kremvax.el` is an Emacs client for Kremvax. It runs the `kremvax`
 command with `--json` and draws what it prints. It has no Nostr code
@@ -497,6 +497,15 @@ Decided 2026-12-18, when building phase 8, all as recommended:
    tag. In effect, alpha1 was phase 1. Every later release changes the
    `Version:` line too. `0.1.0` comes when it goes to MELPA. No GitHub
    Release page: the README is the page.
+
+   Then CI, the first to run phases 5 to 8, failed on Emacs 29: Browse
+   called `string-pad`, which Emacs 30 autoloads from `subr-x` and 29
+   doesn't, and kremvax.el didn't require `subr-x`. The alpha2 commit
+   was already pushed, and as the last to change `Version:` it would
+   stay what package-vc installs. **Decided** (asked again):
+   `0.1.0-alpha3`, the fix and the new version in one commit, tagged
+   `v0.1.0-alpha3`; the `v0.1.0-alpha2` tag, never pushed, is
+   deleted.
 3. **The screenshot.** **Decided:** GUI Emacs 30.2, `emacs -Q` with the
    built-in `modus-operandi` theme, a thread list above a thread: trust
    marks, a folded run of strangers, a muted post and new posts, from
