@@ -1,0 +1,45 @@
+#!/bin/sh
+# A stand-in for the kremvax program, for the tests in kremvax-test.el.
+#
+# It adds its arguments, one call per line, to $KREMVAX_STAND_IN/calls,
+# then gives the reply the test left in $KREMVAX_STAND_IN/replies for
+# the command, named "COMMAND-SUBCOMMAND" or else "COMMAND":
+#
+#   NAME.json    what to print on standard output
+#   NAME.stderr  what to print on standard error
+#   NAME.status  the exit status (0 if there is none)
+#   NAME.sleep   seconds to wait first
+#
+# A reply named NAME.once is given once, before NAME.
+
+dir=${KREMVAX_STAND_IN:?KREMVAX_STAND_IN is not set}
+printf '%s\n' "$*" >> "$dir/calls"
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --json) shift ;;
+    --home) shift 2 ;;
+    *) break ;;
+  esac
+done
+
+reply() {
+  r=$dir/replies/$1
+  [ -f "$r.sleep" ] && sleep "$(cat "$r.sleep")"
+  [ -f "$r.stderr" ] && cat "$r.stderr" >&2
+  [ -f "$r.json" ] && cat "$r.json"
+  status=$(cat "$r.status" 2>/dev/null || echo 0)
+  [ "$2" = once ] && rm -f "$r".*
+  exit "$status"
+}
+
+for name in "$1-$2" "$1"; do
+  for r in "$dir/replies/$name".once.*; do
+    [ -e "$r" ] && reply "$name.once" once
+  done
+  for r in "$dir/replies/$name".*; do
+    [ -e "$r" ] && reply "$name"
+  done
+done
+echo "kremvax stand-in: no reply for: $*" >&2
+exit 3

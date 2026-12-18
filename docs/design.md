@@ -1,0 +1,388 @@
+# kremvax.el: design of the first version
+
+Date: 2026-12-18. Status: designed, with the decisions in section 8
+taken as recommended. Nothing is built yet.
+
+`kremvax.el` is an Emacs client for Kremvax. It runs the `kremvax`
+command with `--json` and draws what it prints. It has no Nostr code
+of its own: trust, who is known in a thread, reading modes and runs of
+hidden posts are all decided in Rust, and the Elisp only draws them and
+sends keys back as commands. It's a demonstration and an invitation to
+the Emacs community. The GUI stays the main client, and this one isn't
+kept in step with it after launch. People are welcome to fork it, or to
+write a native Elisp client or a Gnus backend (`nnkremvax`).
+
+The contract it relies on is `docs/json-output.md` in the main
+repository (Kremvax 0.1.0-alpha.8 or later).
+
+## Summary
+
+- **Five screens,** each a buffer with its own mode: groups
+  (`M-x kremvax`), a group's threads, a thread, a compose buffer, and
+  Browse; and a sixth, People, for trust and mutes.
+- **Gnus-like keys:** `n`/`p` to the next and previous unread, `SPC` to
+  read on through everything new, `^` to a post's parent, `a` for a new
+  thread, `r` to reply, `g` to sync, `q` to go back.
+- **The same keys on a post wherever it is:** `t` trust its author, `x`
+  don't trust them, `m` mute them, `M` mute the thread, `/` the reading
+  mode. Each acts on a post id, so you never type a name.
+- **One process per action.** Reading runs `kremvax` synchronously
+  (about 0.1 s for a 700-thread group in a debug build). `sync` and
+  `browse --scan` run in the background, with `Kremvax[sync]` in the
+  mode line, and reading still works while they run.
+- **Errors by kind,** each with its own way out: no identity offers to
+  make one, a name two people use offers both keys to choose from, and
+  so on.
+- **Built-in libraries only,** one file, and a phased order of work in
+  which each phase is tried by hand before the next.
+
+## 1. Screens
+
+### Groups: `M-x kremvax`
+
+```text
+Kremvax · alice · People you don't know: collapse · synced 12:04
+
+     11  comp.lang.lisp        4 threads     64 posts hidden
+      6  test.kremvax          2 threads    859 posts hidden
+```
+
+From `groups`. The number is unread posts. "Posts hidden" is what the
+reading mode hides (`hidden_posts`), shown only when it isn't zero. The
+first line also names the home when it isn't the usual one, so a test
+home under `/tmp` is never mistaken for yours.
+
+| Key | Does |
+|---|---|
+| `RET`, `SPC` | Open the group's threads |
+| `n`, `p` | Next, previous group with unread posts |
+| `u` | Unsubscribe from the group at point (asks) |
+| `U` | Subscribe to a group by name, completing from the groups seen |
+| `j` | Look into any group without subscribing |
+| `B` | Browse |
+| `T` | People: whom you trust and don't, and what you muted |
+| `a` | New thread in the group at point |
+| `/` | Reading mode: everyone, collapse or trusted |
+| `g` | Sync |
+| `q` | Quit: bury the Kremvax buffers |
+| `?` | The keys of this screen |
+
+### A group's threads
+
+```text
+comp.lang.lisp · collapse · subscribed
+
+ ● Macros vs. functions for DSLs     Mara Lindqvist ✓ via Guy Steele   5 +11 hidden  2h
+ ● Explaining the condition system   Guy Steele ✓                      0  +5 hidden  3h
+   …
+ ── 6 threads from people you don't know: RET shows them
+ ── 1 thread you muted: RET shows it
+```
+
+From `threads GROUP`. `●` marks unread posts. The marks are the CLI's:
+`✓`, `✓ via bob`, `✗` for someone you don't trust, and `!` for someone
+with the name of a person you trust but another key. Hovering on a mark
+shows the whole path (you → alice → bob) or the warning in words.
+`threads` lists every thread with flags; the Elisp sorts them into
+three parts: the threads shown, the ones started by people you don't
+know (`hidden`), and the ones you muted (`muted` not null). The last two
+start folded, as in the GUI.
+
+| Key | Does |
+|---|---|
+| `RET`, `SPC` | Open the thread (on a folded line: unfold it) |
+| `n`, `p` | Next, previous thread with unread posts |
+| `N`, `P` | Next, previous thread |
+| `t`, `x`, `m` | Trust, don't trust, mute the thread's author |
+| `M` | Mute the thread |
+| `u` | Subscribe or unsubscribe (a group you're only looking into says so at the top) |
+| `a`, `/`, `g`, `?` | As in groups |
+| `q` | Back to groups |
+
+### A thread
+
+```text
+Macros vs. functions for DSLs                   comp.lang.lisp · collapse
+
+Mara Lindqvist ✓ via Guy Steele · 2026-12-18 10:14 · new
+  Do you reach for macros or plain functions when building a DSL?
+
+  Guy Steele ✓ · 10:31 · new
+    Functions first. A macro earns its place when …
+
+    (3 posts from people you don't know)
+
+  Lena Novak · muted
+```
+
+From `show POST`, drawn from `lines` as in the walkthrough's `kv-show`:
+a run of hidden posts is one line, and `RET` on it shows the posts in
+place, which are already in `posts`. The Elisp adds only what `lines`
+leaves to the front end:
+
+- **Muted people's posts** are in `lines` like any other, with
+  `"muted": true`. They draw as one line that keeps its place, as in
+  the GUI, and `RET` shows one.
+- **In trusted mode** the hidden posts are left out, not folded. The
+  header counts them ("12 posts from people you don't know left out"),
+  and `A` shows everything.
+- **New posts.** `show` reports which posts were unread, then marks the
+  thread read. The buffer remembers which were new when it opened, so
+  redrawing it after a trust or a mute keeps the "new" marks.
+- **A post** shows a changed subject, "(deleted)" for a null body, "not
+  sent yet" while `pending`, and "not the Guy Steele you trust" for a
+  namesake. Indentation is a `line-prefix` and `wrap-prefix` on the
+  text rather than spaces, so long lines wrap under their post and
+  copied text has no indentation in it. Links are clickable
+  (`goto-address`), and `>` quotes and `` `code` `` get faces of their
+  own; no other Markdown.
+
+Opening a thread marks all of it read, as `kremvax show` does (the GUI
+marks posts as they scroll into view).
+
+| Key | Does |
+|---|---|
+| `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus) |
+| `DEL`, `S-SPC` | Scroll back |
+| `n`, `p` | Next, previous new post |
+| `N`, `P` | Next, previous post |
+| `^` | The post's parent |
+| `RET` | Show a folded run or a muted post |
+| `A` | Everything in the thread, or back to the reading mode |
+| `r`, `f` | Reply to the post at point |
+| `a` | New thread in this group |
+| `t` | Trust the author, or stop trusting them (asks) |
+| `x` | Don't trust the author, or undo it |
+| `m`, `M` | Mute or unmute the author, the thread |
+| `D` | Delete your own post (asks) |
+| `w`, `W` | Copy the post's id, the author's `npub` |
+| `/`, `g`, `?` | As in groups; after a sync the thread reloads if it has new posts |
+| `q` | Back to the threads |
+
+After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
+stays on the same post. When `trust` returns `namesakes`, the echo area
+warns that someone else you trust uses the same name.
+
+### Compose
+
+`a` runs `post GROUP --draft`, and `r` runs `reply POST --draft`. The
+draft goes into a buffer in `kremvax-compose-mode`, made from
+`text-mode`, with the `Group:` and `Subject:` headers in their own
+face. Point waits after `Subject: ` for a new thread, and below the
+quote for a reply.
+
+- `C-c C-c` sends the buffer on standard input to `post GROUP --file -`
+  or `reply POST --file -`, closes it, and starts a sync in the
+  background, as the GUI does after you post.
+- A `draft` error (an empty subject, say) leaves the buffer open with
+  the message.
+- `C-c C-k` throws the draft away, asking first if you wrote anything.
+
+### Browse
+
+```text
+Groups on your relays · last 30 days · scanned 12:10
+
+ ▸ alt                     1 group      2 threads      7 posts
+ ▾ comp                   10 groups    30 threads    210 posts
+   ▸ comp.lang             3 groups    14 threads    100 posts
+     comp.os.plan9         subscribed   4 threads     19 posts  6 people  2d
+ ▸ test                    1 group    702 threads    866 posts
+ ▸ Other clients           2 groups
+```
+
+From `browse`, which reads only the local store. The first time you
+open Browse in a session it runs `browse --scan` in the background,
+then redraws. `TAB` folds and unfolds a branch, `RET` looks into a
+group (its threads, without subscribing), `u` subscribes, `S` scans
+again, and `C-u S` scans only the branch at point (`browse PREFIX
+--scan`).
+
+### People
+
+From `trusted` and `muted`: the people you trust, the people you trust
+through them, the people you don't trust, and the people and threads
+you muted. On each line a key undoes it (`untrust`, `distrust`,
+`undistrust`, `unmute`). `+` and `-` change the trust depth, and `T`
+trusts someone by the `npub` they gave you, or by name. Typing a name
+is the only way to reach `several_people` (see section 2).
+
+## 2. Calling `kremvax`
+
+All of it goes through two functions.
+
+**`kremvax--run`** runs `kremvax --json [--home DIR] ARGS…` with
+`call-process`, with standard error in a file of its own, and parses
+the output with `json-parse-buffer :object-type 'alist :null-object nil
+:false-object nil`. An empty array comes back as `[]`, which is true,
+so the code tests arrays with `seq-empty-p`. Exit code 0 returns the
+object. An `error` object signals `kremvax-error`, carrying its kind
+and fields. Anything else, such as output that isn't JSON or a crash,
+signals an error with the exit code and the first line of standard
+error.
+
+**`kremvax--run-async`** does the same with `make-process` and a
+callback, for `sync` and `browse --scan`. One sync runs at a time;
+`g` during a sync says so. While it runs, the Kremvax buffers show
+`Kremvax[sync]` in the mode line (`mode-line-process`). When it ends,
+the echo area says what happened ("Synced: 12 new posts, 1 sent", or
+which relays weren't reached), the full report goes to `*kremvax sync*`
+(each relay, and anything not sent), and the open Kremvax buffers
+redraw. Reading while a sync runs is safe: reads made during a `browse
+--scan` all succeeded.
+
+Errors, by kind:
+
+| Kind | Emacs does |
+|---|---|
+| `not_initialized` | Offers to make an identity: asks for relays (the two public defaults, saying anyone can read them, or a URL) and your name, then runs `init` and `profile set --name`. For a key you already have, it says to run `kremvax init --import` in a terminal, so the secret key never passes through Emacs |
+| `several_people` | `completing-read` over the `npubs`, then runs the command again with the one chosen |
+| `thread_missing`, `sync_first` | Offers to sync |
+| `no_relays` | Says how to add one |
+| `unreached` | Names each relay and its problem |
+| `draft` | Shows the message; the compose buffer stays |
+| `usage` | A bug in kremvax.el: shows the message and asks for a report |
+| Any other | Shows the message |
+
+**Text from other people** (names, subjects, bodies) is cleaned before
+it's inserted, as the CLI's text output cleans it: control characters
+other than newline and tab go, and so do the bidirectional controls
+(U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). It's never used
+as a format string.
+
+## 3. The startup check
+
+`M-x kremvax`:
+
+1. Finds `kremvax-program`. If it isn't there, says how to install
+   Kremvax and how to set the variable.
+2. Runs `kremvax version --json` once per session. Unless `features`
+   lists `json`, it stops with "kremvax.el needs Kremvax
+   0.1.0-alpha.8 or later", and what the program said.
+3. Runs `whoami`. `not_initialized` offers `init`, as above.
+4. Shows the groups, and starts a sync in the background.
+
+## 4. Customization
+
+| Variable | Default | |
+|---|---|---|
+| `kremvax-program` | `"kremvax"` | A name on `exec-path`, or a full path |
+| `kremvax-home` | nil | A directory, passed as `--home`. Nil uses `KREMVAX_HOME` if Emacs has it, else Kremvax's usual home |
+| `kremvax-sync-on-start` | t | Sync when `M-x kremvax` starts |
+| `kremvax-sync-after-post` | t | Sync after sending a post |
+| `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
+| `kremvax-indent` | 2 | Columns per level in a thread |
+| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header` |
+
+`--home` is used rather than `setenv`, so Emacs's own environment is
+left alone.
+
+## 5. Order of work
+
+One phase at a time. Each ends with a walkthrough in
+`docs/walkthroughs/`, run first by me against a local relay filled with
+the samples, then tried by you, before the next starts. Each adds ERT
+tests that run in `emacs --batch` against a stand-in `kremvax`: a
+small script that prints JSON recorded from the sample relay, so the
+tests need neither Rust nor a relay.
+
+1. **Groups and the startup check.** `M-x kremvax`, the version check,
+   making an identity, the groups buffer, `u` and `U`, sync in the
+   background with the mode line, and errors by kind.
+2. **Threads.** Open a group: marks, unread, hidden counts, the two
+   folded parts, `n`/`p`/`N`/`P`, `j`, and the reading mode, which
+   redraws everything.
+3. **A thread.** Drawn from `lines`: bodies, new posts, folded runs,
+   muted posts, `A`, `^`, `SPC` reading on through threads and groups,
+   links and quotes.
+4. **Trust and mute** from the threads and the thread: `t`, `x`, `m`,
+   `M`, redrawing in place, the namesake warning.
+5. **Writing.** New thread, reply, send, sync after posting, "not sent
+   yet", delete.
+6. **Browse.** The tree, scanning, looking into a group, subscribing.
+7. **People.** The lists with their undos, trust depth, trust by `npub`
+   or name, and `several_people`.
+8. **Release.** README with a screenshot and install steps; clean
+   byte-compile, `checkdoc` and `package-lint`; tests in CI on each
+   supported Emacs; then the GitHub repository and the r/emacs post, as
+   decided below.
+
+## 6. Not in the first version
+
+- Importing a key you already have, relays and the profile beyond your
+  name: the CLI does these (`init --import`, `relay add`, `profile
+  set`).
+- The outbox as a screen of its own; `*kremvax sync*` shows anything
+  not sent.
+- Images, and Markdown beyond quotes, code and links.
+- Read marks the CLI doesn't have: mark unread, catch up a group.
+- A Gnus backend or Nostr in Elisp: left for the community, and named
+  in the README as an invitation.
+
+A note for the main repository rather than this one: today an Emacs
+user has to install Rust and build `kremvax` from source. Prebuilt
+`kremvax` binaries for Linux and macOS on GitHub Releases would make
+the r/emacs invitation much easier to accept.
+
+## 7. Layout of the repository
+
+`kremvax.el` (one file until it grows past about 2,000 lines), `test/`
+(ERT tests, the stand-in `kremvax` and its recorded JSON), `docs/`
+(this design and the walkthroughs), `README.md`, `LICENSE`, and later
+`.github/workflows/`.
+
+## 8. Decisions
+
+Decided 2026-12-18: all seven as recommended.
+
+1. **How far toward the GUI at launch.**
+   (a) Reading only: groups, threads, a thread, marks, reading modes.
+   (b) Reading and writing, trust and mute, sync, Browse and People:
+   everything you'd do daily in the GUI, with the rest left to the CLI
+   as in section 6.
+   (c) Also relays, the profile, importing a key and the outbox.
+   **Recommended:** (b). It answers the spam question in Emacs itself,
+   from `t`, `x` and `/`, and (c) adds screens you'd use once.
+   **Decided:** (b).
+2. **What `g` does.** Sync, as in Gnus, where `g` is "get new news";
+   every buffer redraws by itself after each action, so a key just for
+   redrawing is rarely needed. Or redraw from the local store, with `G`
+   to sync, as in notmuch.
+   **Recommended:** `g` syncs, since "Gnus-like" is the aim.
+   **Decided:** `g` syncs.
+3. **Background syncs.** At startup and after posting only, with
+   `kremvax-sync-interval` for anyone who wants more. Or also every five
+   minutes, as the GUI does by default.
+   **Recommended:** startup and after posting. Emacs stays open for
+   days, and Gnus users expect to press `g`.
+   **Decided:** at startup and after posting.
+4. **Minimum Emacs.** 27.1 (the first with JSON in C), 28.1, 29.1 or
+   30.1. Emacs 27 to 29 parse JSON only when built with libjansson
+   (most distribution builds are); 30 always can.
+   **Recommended:** 29.1, the version in Ubuntu 24.04 and everything
+   since. It brings `package-vc-install`, the way to install before
+   MELPA (decision 7), and `string-pixel-width` to line up names in
+   any script. 28.1 would cost little more and reach Debian 12, if
+   that matters to you. You'd try it on 30.2; CI would check 29.
+   **Decided:** 29.1.
+5. **Libraries.** Built-in only, or allow a dependency such as
+   `transient` (menus) or `markdown-mode` (compose).
+   **Recommended:** built-in only. Nothing to install but Kremvax, and
+   a single file anyone can read before forking.
+   **Decided:** built-in only.
+6. **Licence.** GPL-3.0-or-later, or MIT OR Apache-2.0 like the main
+   project. MELPA and NonGNU ELPA accept both.
+   **Recommended:** GPL-3.0-or-later. It's the custom for Emacs
+   packages, it lets code be borrowed from Emacs and Gnus, and GNU ELPA
+   takes nothing else (it also asks for copyright assignment to the
+   FSF). The Rust side is untouched, since kremvax.el only runs the
+   `kremvax` program.
+   **Decided:** GPL-3.0-or-later.
+7. **The GitHub repository.** When to create `dharmatech/kremvax.el`.
+   **Recommended:** public once phase 3 works, so CI can check Emacs
+   29, but announced on r/emacs only after phase 8. Install from GitHub
+   at first (`package-vc-install` on Emacs 29 and later, or a clone on
+   the `load-path`), and send it to MELPA once people have used it for
+   a few weeks.
+   **Decided:** as recommended. Creating the repository, pushing and
+   sending it to MELPA each wait for your go-ahead at the time.

@@ -1,0 +1,32 @@
+# Walkthroughs
+
+Step-by-step sessions for trying a part of kremvax.el by hand: what to
+type, and what you should see after each step.
+
+**They are a journal, not a manual.** Each walkthrough is dated and
+names the commit it was written for. It is corrected while it is first
+being tried, if a step turns out wrong, and after that it is left as it
+was. Later versions may change keys or what the buffers show; nobody
+goes back to update an old walkthrough. When a part needs trying again,
+a new walkthrough is written.
+
+What they have in common:
+
+- **Linux,** with bash and Emacs 29.1 or later.
+- **Nothing real is touched.** Each uses a relay on your own machine
+  (the `local-relay` example from the Kremvax repository) and homes
+  under `/tmp`, so your own identity and stores stay as they are, and
+  nothing goes to a public relay.
+- **Kremvax from its repository,** built in `~/src/kremvax` and put on
+  your `PATH` for the session, and kremvax.el loaded from
+  `~/src/kremvax.el` into an `emacs -Q`, so your own Emacs setup stays
+  out of it.
+- **Notes at the end** from the people who tried it: what worked, what
+  didn't, and what the walkthrough got wrong.
+
+Files are named `YYYY-MM-DD-topic.md`, so they list in the order they
+were written.
+
+| Date | Walkthrough | Written for |
+|---|---|---|
+| 2026-12-18 | [The groups buffer](2026-12-18-groups.md): phase 1, `M-x kremvax`, making an identity, subscribing, syncing | Phase 1, before the first commit; Kremvax v0.1.0-alpha.8 |

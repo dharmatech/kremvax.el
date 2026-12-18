@@ -1,0 +1,480 @@
+;;; kremvax-test.el --- Tests for kremvax.el  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Eduardo Cavazos
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Run with `make test'.  The tests run a stand-in for the `kremvax'
+;; program, test/kremvax-stand-in, which prints JSON recorded from
+;; Kremvax 0.1.0-alpha.8 (in test/json) or written in the test.  They
+;; need neither Kremvax nor a relay.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'kremvax)
+
+(defconst kremvax-test--directory
+  (file-name-directory (or load-file-name buffer-file-name))
+  "The directory of the tests.")
+
+(defvar kremvax-test--dir nil
+  "The stand-in's directory for the test running.")
+
+(defun kremvax-test--json (name)
+  "The JSON recorded in test/json/NAME.json."
+  (with-temp-buffer
+    (insert-file-contents
+     (expand-file-name (concat "json/" name ".json") kremvax-test--directory))
+    (buffer-string)))
+
+(defun kremvax-test--reply (name json &optional status stderr sleep)
+  "Have the stand-in answer the command NAME with JSON.
+STATUS is the exit status, STDERR what to print on standard error,
+and SLEEP how many seconds to wait first."
+  (let ((base (expand-file-name (concat "replies/" name) kremvax-test--dir)))
+    (write-region json nil (concat base ".json") nil 'silent)
+    (when status
+      (write-region (number-to-string status) nil (concat base ".status") nil 'silent))
+    (when stderr
+      (write-region stderr nil (concat base ".stderr") nil 'silent))
+    (when sleep
+      (write-region (number-to-string sleep) nil (concat base ".sleep") nil 'silent))))
+
+(defun kremvax-test--calls ()
+  "Return the arguments the stand-in got, as a string for each call."
+  (let ((file (expand-file-name "calls" kremvax-test--dir)))
+    (and (file-exists-p file)
+         (with-temp-buffer
+           (insert-file-contents file)
+           (split-string (buffer-string) "\n" t)))))
+
+(defmacro kremvax-test--with-stand-in (&rest body)
+  "Run BODY with `kremvax-program' set to the stand-in."
+  (declare (indent 0) (debug t))
+  `(let* ((kremvax-test--dir (make-temp-file "kremvax-test" t))
+          (kremvax-program (expand-file-name "kremvax-stand-in" kremvax-test--directory))
+          (kremvax-home nil)
+          (kremvax-sync-on-start nil)
+          (kremvax--checked-program nil)
+          (kremvax--profile nil)
+          (kremvax--new-npub nil)
+          (kremvax--sync-process nil)
+          (kremvax--sync-again nil)
+          (kremvax--sync-status nil)
+          (text-quoting-style 'grave)
+          (process-environment
+           (append (list (concat "KREMVAX_STAND_IN=" kremvax-test--dir) "KREMVAX_HOME")
+                   process-environment)))
+     (make-directory (expand-file-name "replies" kremvax-test--dir))
+     (unwind-protect
+         (progn ,@body)
+       (when (process-live-p kremvax--sync-process)
+         (delete-process kremvax--sync-process))
+       (dolist (name '("*kremvax*" "*kremvax sync*"))
+         (when (get-buffer name)
+           (kill-buffer name)))
+       (delete-directory kremvax-test--dir t))))
+
+(defun kremvax-test--start ()
+  "Have the stand-in answer the startup commands, with two groups."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "profile" (kremvax-test--json "profile"))
+  (kremvax-test--reply "groups" (kremvax-test--json "groups")))
+
+(defun kremvax-test--wait-for-sync ()
+  "Wait for the syncs running, and their sentinels, to end."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (or (kremvax--syncing-p)
+                    (and kremvax--sync-process
+                         (buffer-live-p (process-buffer kremvax--sync-process))))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
+
+(defmacro kremvax-test--messages (&rest body)
+  "Run BODY, and return the messages it showed, oldest first."
+  (declare (indent 0) (debug t))
+  `(let ((messages nil))
+     (cl-letf (((symbol-function 'message)
+                (lambda (format &rest args)
+                  (when format
+                    (push (apply #'format-message format args) messages)))))
+       ,@body)
+     (nreverse messages)))
+
+;;;; Text
+
+(ert-deftest kremvax-test-clean ()
+  (should (equal (kremvax--clean (string ?a ?\e ?\[ ?3 ?1 ?m ?b #x202e ?c #x2066
+                                         ?d ?\r ?e #x85 ?f #x200f ?g))
+                 "a[31mbcdefg"))
+  (should (equal (kremvax--clean "tab\there\nline") "tab\there\nline"))
+  (should (equal (kremvax--clean "✓ ✗ λ 日本") "✓ ✗ λ 日本"))
+  (should (equal (kremvax--clean-line "two\nlines\tand a tab") "two lines and a tab"))
+  (should-not (kremvax--clean nil)))
+
+(ert-deftest kremvax-test-short-npub ()
+  (should (equal (kremvax--short-npub
+                  "npub1nk86r54a08yux6d2m2ttlq8yyzgjna3tahv6vtdq74rnqukhk4kqjgeryq")
+                 "npub1nk86r5…eryq")))
+
+;;;; Running kremvax
+
+(ert-deftest kremvax-test-run ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+    (let ((groups (kremvax--run "groups")))
+      (should (equal (alist-get 'mode groups) "collapse"))
+      (should (equal (alist-get 'group (aref (alist-get 'groups groups) 0))
+                     "comp.lang.lisp")))
+    (should (equal (kremvax-test--calls) '("--json groups")))))
+
+(ert-deftest kremvax-test-run-home ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+    (let ((kremvax-home "/tmp/kremvax-test/alice"))
+      (kremvax--run "groups"))
+    (should (equal (kremvax-test--calls)
+                   '("--json --home /tmp/kremvax-test/alice groups")))))
+
+(ert-deftest kremvax-test-run-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply
+     "show"
+     "{\"error\":{\"kind\":\"not_found\",\"message\":\"no post deadbeef in the local store\",\"id\":\"deadbeef\"}}"
+     1)
+    (let ((err (should-error (kremvax--run "show" "deadbeef") :type 'kremvax-error)))
+      (should (equal (kremvax--error-kind err) "not_found"))
+      (should (equal (alist-get 'id (kremvax--error-data err)) "deadbeef"))
+      (should (equal (kremvax--describe-error err)
+                     "kremvax: no post deadbeef in the local store")))))
+
+(ert-deftest kremvax-test-run-not-json ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "groups" "" 101 "thread 'main' panicked at src/main.rs\n")
+    (let ((err (should-error (kremvax--run "groups") :type 'error)))
+      (should-not (eq (car err) 'kremvax-error))
+      (should (string-match-p "exit status 101" (cadr err)))
+      (should (string-match-p "panicked" (cadr err))))))
+
+(ert-deftest kremvax-test-usage-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply
+     "threads" "{\"error\":{\"kind\":\"usage\",\"message\":\"missing group name\"}}" 2)
+    (let ((err (should-error (kremvax--run "threads") :type 'kremvax-error)))
+      (should (string-match-p "a bug in kremvax.el; please report it: missing group name"
+                              (kremvax--describe-error err))))))
+
+;;;; Starting
+
+(ert-deftest kremvax-test-program-missing ()
+  (let ((kremvax-program "kremvax-that-is-not-there")
+        (kremvax--checked-program nil)
+        (text-quoting-style 'grave))
+    (let ((err (should-error (kremvax--check-version) :type 'user-error)))
+      (should (string-match-p "Can't find the `kremvax-that-is-not-there' program"
+                              (cadr err))))))
+
+(ert-deftest kremvax-test-version-too-old ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" "" 2 "error: unexpected argument '--json' found\n")
+    (let ((err (should-error (kremvax--check-version) :type 'user-error)))
+      (should (string-match-p "Kremvax 0\\.1\\.0-alpha\\.8 or later is needed" (cadr err)))
+      (should (string-match-p "unexpected argument '--json' found" (cadr err))))
+    (should-not kremvax--checked-program)))
+
+(ert-deftest kremvax-test-version-without-json ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" "{\"version\":\"0.1.0-alpha.9\",\"features\":[]}")
+    (should-error (kremvax--check-version) :type 'user-error)))
+
+(ert-deftest kremvax-test-version-checked-once ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax--check-version)
+    (kremvax--check-version)
+    (should (equal (kremvax-test--calls) '("--json version")))))
+
+(defun kremvax-test--no-identity ()
+  "Have the stand-in say there is no identity, until one is made."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "profile.once" (kremvax-test--json "not-initialized") 1)
+  (kremvax-test--reply "profile" (kremvax-test--json "profile"))
+  (kremvax-test--reply
+   "init"
+   "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"relays\":[\"ws://127.0.0.1:7780\"]}")
+  (kremvax-test--reply "profile-set" (kremvax-test--json "profile"))
+  (kremvax-test--reply "groups" "{\"mode\":\"everyone\",\"groups\":[]}"))
+
+(defmacro kremvax-test--answering (choices strings &rest body)
+  "Run BODY, answering questions with CHOICES and read strings with STRINGS."
+  (declare (indent 2) (debug t))
+  `(let ((choices ,choices)
+         (strings ,strings))
+     (cl-letf (((symbol-function 'read-multiple-choice)
+                (lambda (_prompt options &rest _) (assq (pop choices) options)))
+               ((symbol-function 'read-string)
+                (lambda (&rest _) (pop strings))))
+       ,@body)))
+
+(ert-deftest kremvax-test-make-identity ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (kremvax-test--answering (list ?n ?o) (list "carol" "ws://127.0.0.1:7780")
+      (kremvax))
+    (should (equal (kremvax-test--calls)
+                   '("--json version"
+                     "--json profile"
+                     "--json init --relay ws://127.0.0.1:7780"
+                     "--json profile set --name carol"
+                     "--json profile"
+                     "--json groups")))
+    (should (equal (kremvax--profile-name) "carol"))
+    (with-current-buffer "*kremvax*"
+      (should (string-match-p "You follow no groups yet\\.  U subscribes to one"
+                              (buffer-string))))))
+
+(ert-deftest kremvax-test-make-identity-syncs ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (let ((kremvax-sync-on-start t))
+      (should (member "Made your identity, npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6; syncing"
+                      (kremvax-test--messages
+                        (kremvax-test--answering (list ?n ?o) (list "carol" "ws://127.0.0.1:7780")
+                          (kremvax))
+                        (kremvax-test--wait-for-sync)))))
+    (with-current-buffer "*kremvax*"
+      (should-not (buffer-modified-p)))))
+
+(ert-deftest kremvax-test-make-identity-public ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (kremvax-test--answering (list ?n ?p) (list "")
+      (kremvax))
+    (should (equal (seq-take (kremvax-test--calls) 4)
+                   '("--json version" "--json profile" "--json init" "--json profile")))))
+
+(ert-deftest kremvax-test-identity-key-i-have ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (let ((kremvax-home "/tmp/kremvax-test/dave"))
+      (kremvax-test--answering (list ?k) nil
+        (let ((err (should-error (kremvax) :type 'user-error)))
+          (should (string-match-p
+                   "run `kremvax --home /tmp/kremvax-test/dave init --import' in a terminal"
+                   (cadr err))))))
+    (should-not (seq-find (lambda (call) (string-match-p "init" call))
+                          (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-identity-not-now ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (kremvax-test--answering (list ?q) nil
+      (should-error (kremvax) :type 'user-error))
+    (should-not (get-buffer "*kremvax*"))))
+
+;;;; Groups
+
+(ert-deftest kremvax-test-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (should (derived-mode-p 'kremvax-groups-mode))
+      (should (equal (buffer-string)
+                     (concat
+                      "      2  comp.lang.lisp    4 threads  64 posts hidden\n"
+                      "      6  test.kremvax      2 threads  859 posts hidden\n")))
+      (should (equal (kremvax--groups-header)
+                     " Kremvax · carol · People you don't know: collapsed"))
+      (goto-char (point-min))
+      (should (equal (kremvax--group-at-point) "comp.lang.lisp"))
+      (should (eq (get-text-property (search-forward "comp") 'face) 'kremvax-unread))
+      (should (eq (get-text-property (search-forward "64") 'face) 'kremvax-hidden)))))
+
+(ert-deftest kremvax-test-groups-header ()
+  (kremvax-test--with-stand-in
+    (with-temp-buffer
+      (let ((kremvax--profile
+             '((npub . "npub1nk86r54a08yux6d2m2ttlq8yyzgjna3tahv6vtdq74rnqukhk4kqjgeryq")))
+            (kremvax--sync-status "synced 12:04"))
+        (setq-local kremvax--groups '((mode . "everyone")))
+        (setq-local kremvax--buffer-home "/tmp/kremvax-test/alice")
+        (should (equal (kremvax--groups-header)
+                       (concat " Kremvax · npub1nk86r5…eryq · People you don't know: shown"
+                               " · synced 12:04 · home /tmp/kremvax-test/alice")))
+        (setq kremvax--profile '((name . "100% \e[31mred")))
+        (should (string-prefix-p " Kremvax · 100%% [31mred ·" (kremvax--groups-header)))))))
+
+(ert-deftest kremvax-test-groups-next-unread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply
+     "groups"
+     (concat "{\"mode\":\"everyone\",\"groups\":["
+             "{\"group\":\"a.one\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0},"
+             "{\"group\":\"b.two\",\"threads\":1,\"posts\":3,\"unread\":3,\"hidden_threads\":0,\"hidden_posts\":0},"
+             "{\"group\":\"c.three\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0},"
+             "{\"group\":\"d.four\",\"threads\":2,\"posts\":5,\"unread\":5,\"hidden_threads\":0,\"hidden_posts\":0}]}"))
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-min))
+      (kremvax-groups-next-unread)
+      (should (equal (kremvax--group-at-point) "b.two"))
+      (kremvax-groups-next-unread)
+      (should (equal (kremvax--group-at-point) "d.four"))
+      (should (equal (kremvax-test--messages (kremvax-groups-next-unread))
+                     '("No more groups with unread posts")))
+      (should (equal (kremvax--group-at-point) "d.four"))
+      (kremvax-groups-previous-unread)
+      (should (equal (kremvax--group-at-point) "b.two"))
+      (kremvax-groups-previous-unread)
+      (should (equal (kremvax--group-at-point) "b.two")))))
+
+(ert-deftest kremvax-test-groups-redraw-keeps-place ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-min))
+      (forward-line 1)
+      (should (equal (kremvax--group-at-point) "test.kremvax"))
+      (kremvax-test--reply
+       "groups"
+       (concat "{\"mode\":\"everyone\",\"groups\":["
+               "{\"group\":\"alt.new\",\"threads\":1,\"posts\":1,\"unread\":1,\"hidden_threads\":0,\"hidden_posts\":0},"
+               "{\"group\":\"comp.lang.lisp\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0},"
+               "{\"group\":\"test.kremvax\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0}]}"))
+      (revert-buffer)
+      (should (equal (kremvax--group-at-point) "test.kremvax"))
+      (should (= (line-number-at-pos) 3)))))
+
+(ert-deftest kremvax-test-seen-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "browse" (kremvax-test--json "browse"))
+    (let ((seen (kremvax--seen-groups)))
+      (should (member "alt.folklore.computers" seen))
+      (should (member "comp.lang.scheme" seen))
+      (should-not (member "comp.lang.lisp" seen))
+      (should-not (member "comp" seen)))))
+
+(ert-deftest kremvax-test-subscribe ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "subscribe" (kremvax-test--json "subscribe"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax)
+    (should (equal (kremvax-test--messages
+                     (kremvax-subscribe "sci.math")
+                     (kremvax-test--wait-for-sync))
+                   '("Subscribed to sci.math; syncing to fetch its posts"
+                     "Synced: 5 new")))
+    (should (equal (kremvax-test--calls)
+                   '("--json version" "--json profile" "--json groups"
+                     "--json subscribe sci.math" "--json groups"
+                     "--json sync" "--json groups")))))
+
+(ert-deftest kremvax-test-subscribe-already ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "subscribe" "{\"group\":\"comp.lang.lisp\",\"changed\":false}")
+    (should (equal (kremvax-test--messages (kremvax-subscribe "comp.lang.lisp"))
+                   '("You already follow comp.lang.lisp")))
+    (should-not (kremvax--syncing-p))))
+
+(ert-deftest kremvax-test-subscribe-bad-name ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply
+     "subscribe" "{\"error\":{\"kind\":\"error\",\"message\":\"character ' ' is not allowed\"}}" 1)
+    (let ((err (should-error (kremvax-subscribe "Bad Name") :type 'user-error)))
+      (should (equal (cadr err) "kremvax: character ' ' is not allowed")))))
+
+(ert-deftest kremvax-test-unsubscribe ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "unsubscribe" (kremvax-test--json "unsubscribe"))
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (goto-char (point-min))
+      (forward-line 1)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (call-interactively #'kremvax-unsubscribe)))
+    (should (equal (last (kremvax-test--calls) 2)
+                   '("--json unsubscribe test.kremvax" "--json groups")))))
+
+;;;; Syncing
+
+(defun kremvax-test--parse (json)
+  "Return JSON parsed the way `kremvax--run' does it."
+  (json-parse-string json :object-type 'alist :null-object nil :false-object nil))
+
+(ert-deftest kremvax-test-sync-summary ()
+  (should (equal (kremvax--sync-summary (kremvax-test--parse (kremvax-test--json "sync")))
+                 "Synced: 5 new"))
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse
+                   (concat "{\"sent\":[\"a\",\"b\"],\"unsent\":[{\"id\":\"c\",\"error\":\"no\"}],"
+                           "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":3},"
+                           "{\"url\":\"wss://two\",\"connected\":false,\"new\":0}]}")))
+                 "Synced: 3 new, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
+
+(ert-deftest kremvax-test-sync ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync") nil nil 0.3)
+    (let ((kremvax-sync-on-start t))
+      (kremvax))
+    (should (kremvax--syncing-p))
+    ;; format-mode-line gives "" in batch Emacs, so this checks the parts.
+    (with-current-buffer "*kremvax*"
+      (should (equal mode-line-process '(:eval (kremvax--mode-line))))
+      (should (equal (kremvax--mode-line) "[sync]"))
+      (should (string-match-p " · syncing\\.\\.\\.$" (kremvax--groups-header))))
+    (should (equal (kremvax-test--messages (kremvax-sync))
+                   '("Kremvax is already syncing")))
+    (kremvax-test--wait-for-sync)
+    (should-not (kremvax--syncing-p))
+    (should (string-match-p "\\`synced [0-9][0-9]:[0-9][0-9]\\'" kremvax--sync-status))
+    (should (equal (kremvax--mode-line) ""))
+    (should (equal (last (kremvax-test--calls) 2) '("--json sync" "--json groups")))
+    (with-current-buffer "*kremvax sync*"
+      (should (string-match-p "^ws://127\\.0\\.0\\.1:7791: 5 new, 0 already here$"
+                              (buffer-string))))))
+
+(ert-deftest kremvax-test-sync-unreached ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply
+     "sync"
+     (concat "{\"error\":{\"kind\":\"unreached\",\"message\":\"no relay could be reached\","
+             "\"relays\":[{\"url\":\"ws://127.0.0.1:7791\",\"connected\":false,\"accepted\":0,"
+             "\"received\":0,\"new\":0,\"duplicates\":0,\"invalid\":0,"
+             "\"problems\":[\"could not connect: Connection refused (os error 111)\"],"
+             "\"capped\":false}]}}")
+     1)
+    (should (equal (kremvax-test--messages
+                     (kremvax-sync)
+                     (kremvax-test--wait-for-sync))
+                   '("Syncing..."
+                     "Sync failed: No relay could be reached: ws://127.0.0.1:7791 (could not connect: Connection refused (os error 111))")))
+    (should (string-match-p "\\`sync failed " kremvax--sync-status))
+    (with-current-buffer "*kremvax sync*"
+      (should (string-match-p "ws://127\\.0\\.0\\.1:7791: not reached\n  could not connect"
+                              (buffer-string))))))
+
+(ert-deftest kremvax-test-sync-again ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync") nil nil 0.3)
+    (kremvax-sync)
+    (should (equal (kremvax-test--messages (kremvax-sync "Subscribed to sci.math"))
+                   '("Subscribed to sci.math; that starts when the sync running now ends")))
+    (kremvax-test--wait-for-sync)
+    (should (equal (kremvax-test--calls) '("--json version" "--json sync" "--json sync")))))
+
+(provide 'kremvax-test)
+;;; kremvax-test.el ends here
