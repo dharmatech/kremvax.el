@@ -110,7 +110,7 @@ next sync."
   "Face for code in a post: `inline' and in fenced blocks.")
 
 (defface kremvax-header '((t :inherit font-lock-keyword-face))
-  "Face for the names of a draft's headers: Group and Subject.")
+  "Face for the names of a draft's headers, and the headings of People.")
 
 (defface kremvax-subscribed '((t :inherit success))
   "Face for \"subscribed\" on the groups you follow, in Browse.")
@@ -629,23 +629,31 @@ REPORT is what `kremvax browse --scan' printed."
             (funcall kremvax--refresh)
           (error (message "%s" (kremvax--describe-error err))))))))
 
-(defun kremvax--place-at (property position)
-  "Where POSITION is: the value of PROPERTY on its line, and the line number."
+(defun kremvax--place-at (properties position)
+  "Where POSITION is: the values of PROPERTIES on its line, and its number.
+PROPERTIES is a text property, or a list of them."
   (save-excursion
     (goto-char position)
-    (cons (get-text-property (line-beginning-position) property)
+    (cons (mapcar (lambda (property)
+                    (get-text-property (line-beginning-position) property))
+                  (ensure-list properties))
           (line-number-at-pos))))
 
-(defun kremvax--find-place (property place)
-  "The position of PLACE, from `kremvax--place-at' with PROPERTY.
-That is the line whose PROPERTY has the same value, or else the line
-with the same number."
+(defun kremvax--find-place (properties place)
+  "The position of PLACE, from `kremvax--place-at' with PROPERTIES.
+That is the first line whose first property has the value it had, or
+else the first line whose second property has, and so on, or else the
+line with the same number."
   (save-excursion
-    (goto-char (point-min))
-    (let ((match (and (car place)
-                      (text-property-search-forward property (car place) t))))
+    (let ((match (seq-some (lambda (pair)
+                             (and (cdr pair)
+                                  (progn (goto-char (point-min))
+                                         (text-property-search-forward
+                                          (car pair) (cdr pair) t))))
+                           (seq-mapn #'cons (ensure-list properties) (car place)))))
       (if match
           (prop-match-beginning match)
+        (goto-char (point-min))
         (forward-line (1- (cdr place)))
         (when (and (eobp) (not (bobp)))
           (forward-line -1))
@@ -671,14 +679,15 @@ previous buffers and in its `quit-restore' parameter."
               (push marker markers))))))
     markers))
 
-(defun kremvax--redraw (property insert)
+(defun kremvax--redraw (properties insert)
   "Erase this buffer and call INSERT to fill it again, keeping the place.
 Point, in the buffer, in each window showing it, and where each window
 that showed it before will put it back, goes back to the line whose
-PROPERTY has the value it had, or else to the same line."
+property has the value it had, or else to the same line.  PROPERTIES
+is that text property, or a list of them, tried in turn."
   (let* ((windows (get-buffer-window-list nil nil t))
          (markers (kremvax--saved-points))
-         (places (mapcar (lambda (position) (kremvax--place-at property position))
+         (places (mapcar (lambda (position) (kremvax--place-at properties position))
                          (append (list (point))
                                  (mapcar #'window-point windows)
                                  (mapcar #'marker-position markers))))
@@ -686,12 +695,12 @@ PROPERTY has the value it had, or else to the same line."
     (erase-buffer)
     (funcall insert)
     (set-buffer-modified-p nil)
-    (goto-char (kremvax--find-place property (car places)))
+    (goto-char (kremvax--find-place properties (car places)))
     (seq-mapn (lambda (window place)
-                (set-window-point window (kremvax--find-place property place)))
+                (set-window-point window (kremvax--find-place properties place)))
               windows (cdr places))
     (seq-mapn (lambda (marker place)
-                (set-marker marker (kremvax--find-place property place)))
+                (set-marker marker (kremvax--find-place properties place)))
               markers (nthcdr (1+ (length windows)) places))))
 
 (defun kremvax--next-line-where (property direction)
@@ -725,6 +734,7 @@ Return nil, and stay, if there is none."
   "U" #'kremvax-subscribe
   "j" #'kremvax-threads
   "B" #'kremvax-browse
+  "T" #'kremvax-people
   "a" #'kremvax-post
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync)
@@ -734,6 +744,7 @@ Return nil, and stay, if there is none."
 Each line is a group, with the number of posts you haven't read.
 \\<kremvax-groups-mode-map>\\[kremvax-post] starts a new thread in the group on this line.
 \\[kremvax-browse] browses every group seen on your relays, to find more.
+\\[kremvax-people] shows the people you trust, and what you muted.
 
 \\{kremvax-groups-mode-map}"
   :interactive nil
@@ -1740,19 +1751,21 @@ open that group's first thread with unread posts."
 (defun kremvax--target (&optional thread)
   "What the keys for trust and mutes act on here, as a plist.
 In a thread it is the post at point; in a thread list, the first post
-of the thread on this line.  The plist holds :post, the post's id,
-which `kremvax' takes as naming its author; :author, the author, as
-`kremvax --json' prints a person; :author-muted, whether you muted
-them, or `ask' when only `kremvax muted' can say; :thread, the id of
-the thread; :subject, its subject; and :thread-muted, whether you
-muted the thread itself.  With THREAD, only the thread is needed, so
-in a thread, point need not be on a post."
+of the thread on this line; in People, the person or the thread on
+this line.  The plist holds :person, what names the author to
+`kremvax': the post's id, which it takes as naming its author, or in
+People their npub; :author, the author, as `kremvax --json' prints a
+person; :author-muted, whether you muted them, or `ask' when only
+`kremvax muted' can say; :thread, the id of the thread; :subject, its
+subject; and :thread-muted, whether you muted the thread itself.  With
+THREAD, only the thread is needed, so in a thread, point need not be
+on a post."
   (cond
    ((derived-mode-p 'kremvax-thread-mode)
     (let ((post (or (kremvax--post-at-point)
                     (and thread '((id) (author)))
                     (user-error "No post here"))))
-      (list :post (alist-get 'id post)
+      (list :person (alist-get 'id post)
             :author (alist-get 'author post)
             :author-muted (and (alist-get 'muted post) t)
             :thread kremvax--thread-id
@@ -1766,27 +1779,56 @@ in a thread, point need not be on a post."
            (muted (alist-get 'muted thread)))
       ;; A muted thread is reported before a muted author, so when
       ;; the thread is muted, its author may be muted too.
-      (list :post id
+      (list :person id
             :author (alist-get 'author thread)
             :author-muted (pcase muted ("author" t) ("thread" 'ask))
             :thread id
             :subject (alist-get 'subject thread)
             :thread-muted (equal muted "thread"))))
-   (t (user-error "Not in a Kremvax thread or thread list"))))
+   ((derived-mode-p 'kremvax-people-mode)
+    (kremvax--people-target thread))
+   (t (user-error "Not in a Kremvax thread, thread list or People"))))
+
+(defun kremvax--choose-person (err)
+  "Ask which of the people in the `several_people' error ERR you mean.
+Return their npub.  Each is noted with what you know of them, from
+`kremvax trusted' and `kremvax muted'."
+  (let* ((data (kremvax--error-data err))
+         (npubs (append (alist-get 'npubs data) nil))
+         (notes (kremvax--person-notes npubs))
+         (completion-extra-properties
+          (list :annotation-function
+                (lambda (npub)
+                  (let ((note (cdr (assoc npub notes))))
+                    (if note (concat "  " note) "")))))
+         (npub (completing-read
+                (format "%d people are called %s, and anyone can copy a name: which key did they give you? "
+                        (length npubs) (kremvax--clean-line (alist-get 'name data)))
+                npubs nil t)))
+    (if (string-empty-p npub)
+        (user-error "No one chosen")
+      npub)))
 
 (defun kremvax--change (&rest args)
   "Run `kremvax ARGS', a change to trust or mutes, then redraw.
 Return what it printed.  When Kremvax must sync before it can make
-the change, offer to sync, and return nil."
+the change, offer to sync, and return nil.  When the person, the last
+of ARGS, is a name that several people use, ask which one, and run
+the command again with their npub."
   (let ((result
-         (condition-case err
-             (apply #'kremvax--run args)
-           (kremvax-error
-            (unless (and (equal (kremvax--error-kind err) "sync_first")
-                         (y-or-n-p "Kremvax must fetch your trust list from your relays before it changes it.  Sync now? "))
-              (user-error "%s" (kremvax--describe-error err)))
-            (kremvax-sync "Syncing; try again when it ends")
-            nil))))
+         (catch 'done
+           (while t
+             (condition-case err
+                 (throw 'done (apply #'kremvax--run args))
+               (kremvax-error
+                (pcase (kremvax--error-kind err)
+                  ("several_people"
+                   (setq args (append (butlast args) (list (kremvax--choose-person err)))))
+                  ((and "sync_first"
+                        (guard (y-or-n-p "Kremvax must fetch your trust list from your relays before it changes it.  Sync now? ")))
+                   (kremvax-sync "Syncing; try again when it ends")
+                   (throw 'done nil))
+                  (_ (user-error "%s" (kremvax--describe-error err))))))))))
     (when result
       (kremvax--refresh-all))
     result))
@@ -1815,32 +1857,46 @@ Return nil if NAMESAKES is empty."
                     (substitute-command-keys "\\[kremvax-trust-author]")))))
 
 (defun kremvax--trust (target)
-  "Trust the author of TARGET, from `kremvax--target', and say so."
-  (let* ((before (plist-get target :author))
-         (result (kremvax--change "trust" (plist-get target :post))))
+  "Trust the author of TARGET, from `kremvax--target', and say so.
+Return what `kremvax trust' printed, or nil if it didn't run.  A
+TARGET with no :author, from \\[kremvax-trust], names them by :person
+alone, and may hold :known, what People knew before, from
+`kremvax--people-known'."
+  (let ((result (kremvax--change "trust" (plist-get target :person))))
     (when result
       (let* ((person (alist-get 'person result))
+             (known (plist-get target :known))
+             (typed (not (plist-get target :author)))
+             (before (or (plist-get target :author)
+                         (kremvax--known-person known (alist-get 'pubkey person))))
+             (muted (if typed
+                        (kremvax--known-muted-p known (alist-get 'pubkey person))
+                      (eq (plist-get target :author-muted) t)))
              (warning (kremvax--namesake-warning person (alist-get 'namesakes result)))
-             (path (kremvax--trust-path before)))
+             (path (kremvax--trust-path before))
+             (who (if (or typed warning) (kremvax--who person) (kremvax--person-name person))))
         (message
          "%s"
          (if (not (alist-get 'changed result))
-             (format "You already trust %s" (kremvax--person-name person))
-           (concat "You trust "
-                   (if warning (kremvax--who person) (kremvax--person-name person))
+             (format "You already trust %s" who)
+           (concat "You trust " who
                    (cond (path (format " yourself now, not only through %s" path))
                          ((alist-get 'distrusted before)
                           ", and no longer mark them as someone you don't trust")
                          (t ""))
                    "; your trust list goes out with the next sync (" (kremvax--sync-key) ")"
-                   (if (eq (plist-get target :author-muted) t)
-                       ".  You muted them, so their posts stay hidden"
+                   (if (and typed
+                            (equal (kremvax--person-name person)
+                                   (kremvax--short-npub (alist-get 'npub person))))
+                       ", which fetches their profile too"
                      "")
-                   (if warning (concat "\n" warning) ""))))))))
+                   (if muted ".  You muted them, so their posts stay hidden" "")
+                   (if warning (concat "\n" warning) ""))))
+        result))))
 
 (defun kremvax--untrust (target)
   "Stop trusting the author of TARGET, from `kremvax--target', and say so."
-  (let ((result (kremvax--change "untrust" (plist-get target :post))))
+  (let ((result (kremvax--change "untrust" (plist-get target :person))))
     (when result
       (let* ((person (alist-get 'person result))
              (name (kremvax--person-name person))
@@ -1857,12 +1913,12 @@ Return nil if NAMESAKES is empty."
 (defun kremvax-trust-author ()
   "Trust the author of the post at point, or stop trusting them.
 In a thread list, that is the person who started the thread on this
-line.  Someone you trust only through others becomes someone you trust
-yourself.  If you already trust them yourself, ask, then stop.
-Your trust list is public: the change goes to your relays at the next
-sync.  If you also trust someone else by the same name, say so, since
-anyone can copy a name."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+line, and in People, the person on this line.  Someone you trust only
+through others becomes someone you trust yourself.  If you already
+trust them yourself, ask, then stop.  Your trust list is public: the
+change goes to your relays at the next sync.  If you also trust
+someone else by the same name, say so, since anyone can copy a name."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
   (let ((target (kremvax--target)))
     (if (not (kremvax--trusted-directly-p (plist-get target :author)))
         (kremvax--trust target)
@@ -1873,17 +1929,18 @@ anyone can copy a name."
 (defun kremvax-distrust-author ()
   "Mark the author of the post at point as someone you don't trust, or undo it.
 In a thread list, that is the person who started the thread on this
-line.  Nobody's trust counts for someone you don't trust, and neither
-does their own trust list.  This is kept on this machine, but if you
-trusted them yourself, it asks first, and takes them off your trust
-list, which changes on your relays at the next sync."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+line, and in People, the person on this line.  Nobody's trust counts
+for someone you don't trust, and neither does their own trust list.
+This is kept on this machine, but if you trusted them yourself, it
+asks first, and takes them off your trust list, which changes on your
+relays at the next sync."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
   (let* ((target (kremvax--target))
          (author (plist-get target :author))
          (direct (kremvax--trusted-directly-p author)))
     (cond
      ((alist-get 'distrusted author)
-      (let ((result (kremvax--change "undistrust" (plist-get target :post))))
+      (let ((result (kremvax--change "undistrust" (plist-get target :person))))
         (when result
           (let* ((person (alist-get 'person result))
                  (name (kremvax--person-name person))
@@ -1899,7 +1956,7 @@ list, which changes on your relays at the next sync."
      ((or (not direct)
           (y-or-n-p (format "You trust %s: stop, and mark them as someone you don't trust? "
                             (kremvax--who author))))
-      (let ((result (kremvax--change "distrust" (plist-get target :post))))
+      (let ((result (kremvax--change "distrust" (plist-get target :person))))
         (when result
           (let ((name (kremvax--person-name (alist-get 'person result))))
             (message "%s"
@@ -1933,9 +1990,10 @@ should be folded now that PERSON is muted again."
 (defun kremvax-mute-author ()
   "Mute the author of the post at point, or unmute them.
 In a thread list, that is the person who started the thread on this
-line.  A muted person's posts are hidden here.  Mutes are kept on this
-machine: nothing is published."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+line, and in People, the person on this line.  A muted person's posts
+are hidden here.  Mutes are kept on this machine: nothing is
+published."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
   (let* ((target (kremvax--target))
          (author (plist-get target :author))
          (muted (if (eq (plist-get target :author-muted) 'ask)
@@ -1944,7 +2002,7 @@ machine: nothing is published."
     (unless muted
       (kremvax--fold-muted-posts author))
     (let ((result (kremvax--change (if muted "unmute" "mute") "author"
-                                   (plist-get target :post))))
+                                   (plist-get target :person))))
       (when result
         (let ((name (kremvax--person-name (alist-get 'author result))))
           (message "%s"
@@ -1957,9 +2015,10 @@ machine: nothing is published."
 
 (defun kremvax-mute-thread ()
   "Mute the thread at point, or unmute it.
-A muted thread is folded away at the end of its group's thread list.
-Mutes are kept on this machine: nothing is published."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+In People, that is the thread on this line.  A muted thread is folded
+away at the end of its group's thread list.  Mutes are kept on this
+machine: nothing is published."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
   (let* ((target (kremvax--target t))
          (muted (plist-get target :thread-muted))
          (result (kremvax--change (if muted "unmute" "mute") "thread"
@@ -2557,6 +2616,379 @@ reading works meanwhile."
   "Put Browse away and go back."
   (interactive nil kremvax-browse-mode)
   (quit-window))
+
+;;;; The People screen
+
+(defvar-local kremvax--people nil
+  "What People is drawn from: what `kremvax trusted' printed, and `kremvax muted'.
+A cons of the two.")
+
+(defvar-keymap kremvax-people-mode-map
+  :doc "Keys in Kremvax's People buffer."
+  "RET" #'kremvax-people-open
+  "n" #'kremvax-people-next
+  "p" #'kremvax-people-previous
+  "t" #'kremvax-trust-author
+  "x" #'kremvax-distrust-author
+  "m" #'kremvax-mute-author
+  "M" #'kremvax-mute-thread
+  "T" #'kremvax-trust
+  "+" #'kremvax-trust-deeper
+  "-" #'kremvax-trust-shallower
+  "W" #'kremvax-people-copy-npub
+  "g" #'kremvax-sync)
+
+(define-derived-mode kremvax-people-mode special-mode "Kremvax People"
+  "Major mode for Kremvax's People buffer: whom you trust, and what you muted.
+It lists the people you trust, who are on your public trust list; the
+people you trust through them, as far as the trust depth goes, with
+whom each is trusted through; the people you don't trust; and the
+people and threads you muted.  The last two are kept on this machine.
+
+\\<kremvax-people-mode-map>The keys for trust and mutes act on the person or the thread on this
+line as they do on a post: \\[kremvax-trust-author] trusts them, or stops trusting them, \\[kremvax-distrust-author] marks
+them as someone you don't trust, or undoes it, \\[kremvax-mute-author] unmutes a person, and
+\\[kremvax-mute-thread] a thread.  \\[kremvax-trust] trusts someone by the npub they gave you, or by name.
+\\[kremvax-trust-deeper] and \\[kremvax-trust-shallower] change the trust depth: how far your trust spreads through the
+trust lists of the people you trust.  Every Kremvax buffer redraws
+after each, and point stays on the same person.
+
+\\[kremvax-people-open] on a thread you muted opens it, and \\[kremvax-people-copy-npub] copies the npub of the person on
+this line.
+
+\\{kremvax-people-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--people-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--people-draw)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--people-header)))
+  (setq truncate-lines t))
+
+(defun kremvax--people-header ()
+  "The header line of People."
+  (let ((depth (alist-get 'depth (car kremvax--people))))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list "People"
+                          (and depth
+                               (format "trust depth %d: %s" depth
+                                       (substitute-command-keys
+                                        "\\<kremvax-people-mode-map>\\[kremvax-trust-deeper] and \\[kremvax-trust-shallower] change it")))
+                          (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
+              " · ")))))
+
+(defun kremvax--people-people (known)
+  "Everyone in KNOWN, what People is drawn from, in the order drawn."
+  (let ((trusted (car known)))
+    (append (mapcar (lambda (entry) (alist-get 'person entry)) (alist-get 'trusted trusted))
+            (alist-get 'through_others trusted)
+            (mapcar (lambda (entry) (alist-get 'person entry)) (alist-get 'distrusted trusted))
+            (mapcar (lambda (entry) (alist-get 'author entry)) (alist-get 'authors (cdr known))))))
+
+(defun kremvax--known-person (known pubkey)
+  "The person with PUBKEY in KNOWN, what People is drawn from, or nil."
+  (seq-find (lambda (person) (equal (alist-get 'pubkey person) pubkey))
+            (kremvax--people-people known)))
+
+(defun kremvax--known-muted-p (known pubkey)
+  "Whether you muted PUBKEY, from KNOWN, what People is drawn from."
+  (and (seq-find (lambda (entry) (equal (alist-get 'pubkey (alist-get 'author entry)) pubkey))
+                 (alist-get 'authors (cdr known)))
+       t))
+
+(defun kremvax--people-known ()
+  "What People was last drawn from, or nil if it isn't open."
+  (let ((buffer (get-buffer "*kremvax people*")))
+    (and buffer (buffer-local-value 'kremvax--people buffer))))
+
+(defun kremvax--person-notes (npubs)
+  "What you know of each of NPUBS, as an alist from npub to a note, or nil.
+It comes from what People was drawn from, or else from `kremvax
+trusted' and `kremvax muted', and is nil if they fail."
+  (let ((known (or (kremvax--people-known)
+                   (ignore-errors
+                     (cons (kremvax--run "trusted") (kremvax--run "muted"))))))
+    (seq-keep
+     (lambda (npub)
+       (let* ((person (seq-find (lambda (person) (equal (alist-get 'npub person) npub))
+                                (kremvax--people-people known)))
+              (path (kremvax--trust-path person))
+              (notes (delq nil
+                           (list (cond ((alist-get 'distrusted person) "you don't trust them")
+                                       (path (concat "you trust them through " path))
+                                       ((alist-get 'trusted person) "you trust them"))
+                                 (and person
+                                      (kremvax--known-muted-p known (alist-get 'pubkey person))
+                                      "you muted them")))))
+         (and notes (cons npub (string-join notes ", ")))))
+     npubs)))
+
+(defun kremvax--people-name (person width)
+  "PERSON's name, and ! if they have the name of someone you trust.
+Cut or padded to WIDTH columns, the name first, so that ! stays."
+  (let* ((namesake (alist-get 'shares_trusted_name person))
+         (name (truncate-string-to-width (kremvax--person-name person)
+                                         (if namesake (- width 2) width) nil nil "…")))
+    (truncate-string-to-width
+     (if namesake
+         (concat name " " (propertize "!" 'face 'kremvax-namesake
+                                      'help-echo (concat "Not the " (kremvax--person-name person)
+                                                         " you trust: the same name, another key")))
+       name)
+     width nil ?\s)))
+
+(defun kremvax--people-person-line (section person width &optional detail)
+  "The line for PERSON in SECTION of People, with their name in WIDTH columns.
+SECTION is `trusted', `through', `distrusted' or `muted'.  DETAIL, if
+any, goes after their npub."
+  (let ((pubkey (alist-get 'pubkey person)))
+    (propertize
+     (concat "   " (kremvax--people-name person width)
+             "  " (propertize (kremvax--short-npub (or (alist-get 'npub person) ""))
+                              'face 'kremvax-hidden)
+             (if (and detail (not (string-empty-p detail))) (concat "  " detail) "")
+             "\n")
+     'kremvax-people-line (cons section pubkey)
+     'kremvax-people-key pubkey
+     'kremvax-people-item person)))
+
+(defun kremvax--people-thread-line (thread)
+  "The line for THREAD, a thread you muted, in People."
+  (let ((id (alist-get 'id thread))
+        (group (alist-get 'group thread)))
+    (propertize
+     (concat "   "
+             (if group
+                 (concat "\"" (or (kremvax--clean-line (alist-get 'subject thread)) "") "\""
+                         (propertize (concat " in " (kremvax--clean-line group))
+                                     'face 'kremvax-hidden))
+               (propertize (format "A thread not stored here (%s)" (substring id 0 8))
+                           'face 'kremvax-hidden))
+             "\n")
+     'kremvax-people-line (cons 'thread id)
+     'kremvax-people-key id
+     'kremvax-people-item thread)))
+
+(defun kremvax--people-hint (text)
+  "Insert TEXT, a hint for an empty part of People, with its keys.
+TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
+  (insert (propertize (concat "   " (substitute-command-keys
+                                    (concat "\\<kremvax-people-mode-map>" text)))
+                      'face 'kremvax-hidden)
+          "\n"))
+
+(defun kremvax--people-render ()
+  "Draw People again from what `kremvax trusted' and `kremvax muted' printed."
+  (let* ((trusted (car kremvax--people))
+         (depth (or (alist-get 'depth trusted) 1))
+         (direct (mapcar (lambda (entry) (alist-get 'person entry))
+                         (alist-get 'trusted trusted)))
+         (others (append (alist-get 'through_others trusted) nil))
+         (distrusted (mapcar (lambda (entry) (alist-get 'person entry))
+                             (alist-get 'distrusted trusted)))
+         (authors (mapcar (lambda (entry) (alist-get 'author entry))
+                          (alist-get 'authors (cdr kremvax--people))))
+         (threads (append (alist-get 'threads (cdr kremvax--people)) nil))
+         (width (min 30 (seq-reduce (lambda (width person)
+                                      (max width (+ (string-width (kremvax--person-name person))
+                                                    (if (alist-get 'shares_trusted_name person) 2 0))))
+                                    (kremvax--people-people kremvax--people)
+                                    10)))
+         (heading (lambda (text)
+                    (insert (propertize text 'face 'kremvax-header) "\n"))))
+    (kremvax--redraw
+     '(kremvax-people-line kremvax-people-key)
+     (lambda ()
+       (funcall heading "People you trust (✓), on your public trust list")
+       (if direct
+           (dolist (person direct)
+             (insert (kremvax--people-person-line 'trusted person width)))
+         (kremvax--people-hint "Nobody yet.  \\[kremvax-trust-author] on a post trusts its author, and \\[kremvax-trust] here trusts someone by the npub they gave you."))
+       (insert "\n")
+       (funcall heading (format "Trusted through them, at trust depth %d (✓ via)" depth))
+       (cond (others
+              (dolist (person others)
+                (insert (kremvax--people-person-line
+                         'through person width
+                         (concat "via " (mapconcat #'kremvax--person-name
+                                                   (alist-get 'via person) " → "))))))
+             ((= depth 1)
+              (kremvax--people-hint "Nobody at trust depth 1.  \\[kremvax-trust-deeper] spreads your trust to the people they trust."))
+             ((null direct) (kremvax--people-hint "Nobody."))
+             (t (kremvax--people-hint "Nobody yet: their trust lists come with each sync (\\[kremvax-sync]).")))
+       (insert "\n")
+       (funcall heading "People you don't trust (✗), kept on this machine")
+       (if distrusted
+           (dolist (person distrusted)
+             (insert (kremvax--people-person-line 'distrusted person width)))
+         (kremvax--people-hint "Nobody.  \\[kremvax-distrust-author] on someone here or on a post marks them as someone you don\\='t trust."))
+       (insert "\n")
+       (funcall heading "Muted, kept on this machine")
+       (dolist (person authors)
+         (insert (kremvax--people-person-line
+                  'muted person width
+                  ;; Their trust mark; the ! is beside their name.
+                  (kremvax--person-marks (cons '(shares_trusted_name) person)))))
+       (dolist (thread threads)
+         (insert (kremvax--people-thread-line thread)))
+       (unless (or authors threads)
+         (kremvax--people-hint "Nothing.  \\[kremvax-mute-author] on a post mutes its author, and \\[kremvax-mute-thread] its thread."))))))
+
+(defun kremvax--people-draw ()
+  "Redraw People from the local store."
+  (setq kremvax--people (cons (kremvax--run "trusted") (kremvax--run "muted")))
+  (kremvax--people-render))
+
+;;;###autoload
+(defun kremvax-people ()
+  "Show whom you trust, and the people and threads you muted.
+The people you trust are on your public trust list.  Through their
+trust lists you trust more people, as far as the trust depth goes.
+The people you don't trust, and your mutes, are kept on this machine."
+  (interactive)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((old (get-buffer "*kremvax people*"))
+           (buffer (get-buffer-create "*kremvax people*")))
+      (condition-case err
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'kremvax-people-mode)
+              (kremvax-people-mode))
+            (kremvax--people-draw)
+            (unless old
+              (goto-char (point-min))
+              (kremvax--next-line-where 'kremvax-people-line 1)))
+        (error
+         (unless old
+           (kill-buffer buffer))
+         (signal (car err) (cdr err))))
+      (pop-to-buffer-same-window buffer))))
+
+(defun kremvax--people-target (thread)
+  "What the keys for trust and mutes act on in People, for `kremvax--target'.
+That is the person on this line, or with THREAD, the thread."
+  (let ((line (get-text-property (line-beginning-position) 'kremvax-people-line))
+        (item (get-text-property (line-beginning-position) 'kremvax-people-item)))
+    (cond
+     ((and thread (eq (car line) 'thread))
+      (list :thread (cdr line)
+            :subject (alist-get 'subject item)
+            :thread-muted t))
+     (thread (user-error "No thread on this line"))
+     ((eq (car line) 'thread)
+      (user-error (substitute-command-keys
+                   "That's a thread you muted: \\<kremvax-people-mode-map>\\[kremvax-mute-thread] unmutes it")))
+     (line
+      (list :person (alist-get 'npub item)
+            :author item
+            :author-muted (kremvax--known-muted-p kremvax--people (cdr line))))
+     (t (user-error "No one on this line")))))
+
+(defun kremvax--read-person (prompt)
+  "Read someone's npub or name with PROMPT."
+  (let ((who (string-trim (read-string prompt))))
+    (when (string-empty-p who)
+      (user-error "No one given"))
+    who))
+
+(defun kremvax-trust (who)
+  "Trust WHO, by the npub they gave you, or by name.
+A name is looked for in the profiles stored here.  Anyone can copy a
+name, so when several people use it, ask which key they gave you.
+Your trust list is public: the change goes to your relays at the next
+sync.  If you also trust someone else by the same name, say so.  In
+People, point goes to them."
+  (interactive (list (kremvax--read-person "Trust (the npub they gave you, or a name): ")))
+  (let ((result (kremvax--trust (list :person who :known (kremvax--people-known))))
+        (buffer (get-buffer "*kremvax people*")))
+    (when (and result buffer)
+      (with-current-buffer buffer
+        (let ((place (kremvax--line-with
+                      'kremvax-people-line
+                      (cons 'trusted (alist-get 'pubkey (alist-get 'person result))))))
+          (when place
+            (goto-char place)
+            (dolist (window (get-buffer-window-list buffer nil t))
+              (set-window-point window place))))))))
+
+(defun kremvax--depth-words (depth)
+  "Whom you trust at trust DEPTH, in the words of Kremvax."
+  (pcase depth
+    (1 "only the people on your trust list")
+    (2 "the people on your trust list, and the people they trust")
+    (3 "the people on your trust list, the people they trust, and the people those trust")
+    (_ (format "the people on your trust list, and the people %d steps beyond them"
+               (1- depth)))))
+
+(defun kremvax--change-depth (step)
+  "Change the trust depth by STEP, 1 or -1, within the bounds of Kremvax."
+  (let* ((now (kremvax--with-errors (kremvax--run "trust-depth")))
+         (depth (alist-get 'depth now))
+         (most (alist-get 'max now))
+         (wanted (+ depth step)))
+    (cond
+     ((> wanted most)
+      (message "The trust depth is already %d, the most it goes: you trust %s"
+               depth (kremvax--depth-words depth)))
+     ((< wanted 1)
+      (message "The trust depth is already 1, the least: you trust %s"
+               (kremvax--depth-words depth)))
+     (t
+      (let ((result (kremvax--change "trust-depth" (number-to-string wanted))))
+        (when result
+          (let ((depth (alist-get 'depth result)))
+            (message "Trust depth %d: you trust %s%s"
+                     depth (kremvax--depth-words depth)
+                     (if (> step 0)
+                         (format "; trust lists not fetched yet come with the next sync (%s)"
+                                 (kremvax--sync-key))
+                       "")))))))))
+
+(defun kremvax-trust-deeper ()
+  "Spread your trust one step further: to the people trusted by those you trust.
+The trust depth goes up by one, as far as Kremvax allows.  It is kept
+on this machine.  The trust lists it needs that aren't here yet come
+with the next sync."
+  (interactive)
+  (kremvax--change-depth 1))
+
+(defun kremvax-trust-shallower ()
+  "Spread your trust one step less far.
+The trust depth goes down by one, to 1 at the least, which is only the
+people on your trust list.  It is kept on this machine."
+  (interactive)
+  (kremvax--change-depth -1))
+
+(defun kremvax-people-open ()
+  "Open the thread you muted on this line, to read it."
+  (interactive nil kremvax-people-mode)
+  (let ((line (get-text-property (line-beginning-position) 'kremvax-people-line)))
+    (if (eq (car line) 'thread)
+        (kremvax-thread-show (cdr line))
+      (user-error "Only a thread you muted opens"))))
+
+(defun kremvax-people-next ()
+  "Go to the next person or thread in People."
+  (interactive nil kremvax-people-mode)
+  (unless (kremvax--next-line-where 'kremvax-people-line 1)
+    (message "No more people or threads")))
+
+(defun kremvax-people-previous ()
+  "Go to the previous person or thread in People."
+  (interactive nil kremvax-people-mode)
+  (unless (kremvax--next-line-where 'kremvax-people-line -1)
+    (message "No earlier people or threads")))
+
+(defun kremvax-people-copy-npub ()
+  "Copy the npub of the person on this line."
+  (interactive nil kremvax-people-mode)
+  (let* ((person (get-text-property (line-beginning-position) 'kremvax-people-item))
+         (npub (or (alist-get 'npub person) (user-error "No one on this line"))))
+    (kill-new npub)
+    (message "Copied %s's npub, %s" (kremvax--person-name person) npub)))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here

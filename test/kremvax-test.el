@@ -2132,5 +2132,466 @@ The scan takes 0.3 seconds."
       (should (equal (cadr err)
                      "comp is a branch, not a group: TAB shows the groups under it")))))
 
+;;;; The People screen
+;;
+;; trusted.json and people-muted.json are People after playing the
+;; showcase, the impersonator of Guy Steele, bad-vouch and chain: alice
+;; trusts Guy Steele, Frankie, Avery and Ken Thompson, at trust depth
+;; 3; she doesn't trust Rex, and she muted Sam Whitfield, Lena Novak and
+;; June Adeyemi's thread.  The other replies were recorded in the same
+;; home.  Tests that need People to change between two draws make up
+;; `kremvax trusted' from the people in the recorded replies.
+
+(defconst kremvax-test--people
+  '("People you trust (✓), on your public trust list"
+    "   Ken Thompson     npub1c8g38a…tkrd"
+    "   Avery            npub19w6vft…8xlk"
+    "   Frankie          npub1g478rf…t26q"
+    "   Guy Steele       npub1cky0ha…u7gk"
+    "Trusted through them, at trust depth 3 (✓ via)"
+    "   Gerry Sussman    npub1e4l9h9…feh8  via Guy Steele"
+    "   Hal Abelson      npub10fc9qt…jqvu  via Guy Steele"
+    "   Mara Lindqvist   npub1tleve2…09xm  via Guy Steele"
+    "   Gale             npub1yep2mk…vmll  via Frankie"
+    "   Blake            npub1r2syly…qaqw  via Avery"
+    "   Dennis Ritchie   npub14w35vw…anmy  via Ken Thompson"
+    "   Brian Kernighan  npub156pal8…kww2  via Ken Thompson"
+    "   Casey            npub1eca3gs…7yg3  via Avery → Blake"
+    "People you don't trust (✗), kept on this machine"
+    "   Rex              npub1skax40…2f6m"
+    "Muted, kept on this machine"
+    "   Sam Whitfield    npub1y9nxz2…zyrl"
+    "   Lena Novak       npub1fetapj…ew9m"
+    "   \"Which Common Lisp for a new project?\" in comp.lang.lisp")
+  "People drawn from trusted.json and people-muted.json, blank lines left out.")
+
+(defconst kremvax-test--no-mutes "{\"authors\":[],\"threads\":[]}"
+  "What `kremvax muted' prints when nothing is muted.")
+
+(defun kremvax-test--open-people (&optional trusted muted)
+  "Open People, drawn from TRUSTED and MUTED, or the recorded ones.
+TRUSTED and MUTED are what `kremvax trusted' and `kremvax muted' print."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "trusted" (or trusted (kremvax-test--json "trusted")))
+  (kremvax-test--reply "muted" (or muted (kremvax-test--json "people-muted")))
+  (kremvax-people)
+  (set-buffer "*kremvax people*"))
+
+(defun kremvax-test--person (name)
+  "The person in the recorded reply NAME, a change to trust or mutes, as JSON."
+  (let ((json (kremvax-test--json name)))
+    (should (string-match "\\`{\"\\(?:person\\|author\\)\":\\({.*}\\),\"changed\"" json))
+    (match-string 1 json)))
+
+(defun kremvax-test--trusted (depth trusted through &optional distrusted)
+  "What `kremvax trusted' prints at DEPTH, made up from people in JSON.
+TRUSTED, THROUGH and DISTRUSTED are lists of people: the people
+trusted, trusted through others, and not trusted."
+  (format "{\"depth\":%d,\"trusted\":[%s],\"distrusted\":[%s],\"through_others\":[%s]}"
+          depth
+          (mapconcat (lambda (person) (format "{\"person\":%s,\"trusted_at\":1797625711}" person))
+                     trusted ",")
+          (mapconcat (lambda (person) (format "{\"person\":%s,\"distrusted_at\":1797625787}" person))
+                     distrusted ",")
+          (string-join through ",")))
+
+(defun kremvax-test--people-line ()
+  "The part of People and the key of the person or thread on this line."
+  (get-text-property (line-beginning-position) 'kremvax-people-line))
+
+(ert-deftest kremvax-test-people-keys ()
+  (should (eq (keymap-lookup kremvax-groups-mode-map "T") #'kremvax-people))
+  (dolist (binding '(("t" . kremvax-trust-author) ("x" . kremvax-distrust-author)
+                     ("m" . kremvax-mute-author) ("M" . kremvax-mute-thread)
+                     ("T" . kremvax-trust) ("+" . kremvax-trust-deeper)
+                     ("-" . kremvax-trust-shallower) ("RET" . kremvax-people-open)
+                     ("n" . kremvax-people-next) ("p" . kremvax-people-previous)
+                     ("W" . kremvax-people-copy-npub) ("g" . kremvax-sync)
+                     ("q" . quit-window)))
+    (should (eq (keymap-lookup kremvax-people-mode-map (car binding)) (cdr binding))))
+  (let ((help (documentation 'kremvax-people-mode)))
+    (should (string-search "line as they do on a post: t trusts them, or stops trusting them, x marks" help))
+    (should (string-search "m unmutes a person, and\nM a thread.  T trusts someone by the npub they gave you, or by name.\n+ and - change the trust depth" help)))
+  (should (string-search "T shows the people you trust, and what you muted"
+                         (documentation 'kremvax-groups-mode)))
+  (dolist (command '(kremvax-trust-author kremvax-distrust-author kremvax-mute-author))
+    (should (string-search "in People, the person on this line" (documentation command))))
+  (should (string-search "In People, that is the thread on this line"
+                         (documentation 'kremvax-mute-thread))))
+
+(ert-deftest kremvax-test-people ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (should (derived-mode-p 'kremvax-people-mode))
+    (should (eq (window-buffer) (current-buffer)))
+    (should (equal (kremvax-test--lines) kremvax-test--people))
+    (should (equal (kremvax--people-header) " People · trust depth 3: + and - change it"))
+    (should (equal (kremvax-test--calls) '("--json version" "--json trusted" "--json muted")))
+    ;; Point starts on the first person.
+    (should (looking-at-p "   Ken Thompson"))
+    (should (eq (get-text-property (point-min) 'face) 'kremvax-header))
+    (kremvax-test--find "Mara")
+    (should (equal (kremvax-test--people-line)
+                   '(through . "5ff2ccab57ce520600beb601e21c83bb5c044f652a945e073f280cecc60879a3")))
+    (kremvax-test--find "Rex")
+    (should (eq (car (kremvax-test--people-line)) 'distrusted))
+    (kremvax-test--find "Which Common Lisp")
+    (should (equal (kremvax-test--people-line)
+                   '(thread . "1548402f7f0f5533328baf278a886a9d91dbeb13afcec6014960a020e8c3e924")))))
+
+(ert-deftest kremvax-test-people-empty ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people "{\"depth\":2,\"trusted\":[],\"distrusted\":[],\"through_others\":[]}"
+                               kremvax-test--no-mutes)
+    (should (equal (kremvax-test--lines)
+                   '("People you trust (✓), on your public trust list"
+                     "   Nobody yet.  t on a post trusts its author, and T here trusts someone by the npub they gave you."
+                     "Trusted through them, at trust depth 2 (✓ via)"
+                     "   Nobody."
+                     "People you don't trust (✗), kept on this machine"
+                     "   Nobody.  x on someone here or on a post marks them as someone you don't trust."
+                     "Muted, kept on this machine"
+                     "   Nothing.  m on a post mutes its author, and M its thread.")))
+    (should (bobp))
+    (should-not (kremvax-test--people-line))
+    (let ((err (should-error (kremvax-trust-author) :type 'user-error)))
+      (should (equal (cadr err) "No one on this line")))))
+
+(ert-deftest kremvax-test-people-through-nobody ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people (kremvax-test--json "trusted-depth-1") kremvax-test--no-mutes)
+    (should (equal (seq-take (kremvax-test--lines) 6)
+                   '("People you trust (✓), on your public trust list"
+                     "   Avery       npub19w6vft…8xlk"
+                     "   Frankie     npub1g478rf…t26q"
+                     "   Guy Steele  npub1cky0ha…u7gk"
+                     "Trusted through them, at trust depth 1 (✓ via)"
+                     "   Nobody at trust depth 1.  + spreads your trust to the people they trust.")))
+    (kremvax-test--reply "trusted" (kremvax-test--trusted 2 (list (kremvax-test--person "trust")) nil))
+    (revert-buffer)
+    (should (member "   Nobody yet: their trust lists come with each sync (g)." (kremvax-test--lines)))))
+
+(ert-deftest kremvax-test-people-muted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people
+     (kremvax-test--trusted 2 nil nil)
+     (format "{\"authors\":[{\"author\":%s,\"muted_at\":1797625787},{\"author\":%s,\"muted_at\":1797625787}],\"threads\":[{\"id\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\",\"group\":null,\"subject\":null,\"muted_at\":1797625787}]}"
+             (kremvax-test--person "untrust-copy") (kremvax-test--person "undistrust-rex")))
+    (should (equal (last (kremvax-test--lines) 4)
+                   '("Muted, kept on this machine"
+                     "   Guy Steele !  npub1pdcrgf…j22a"
+                     "   Rex           npub1skax40…2f6m  ✓ via Frankie"
+                     "   A thread not stored here (abcdef01)")))
+    (kremvax-test--find "Guy Steele !")
+    (search-forward "!")
+    (should (eq (get-text-property (1- (point)) 'face) 'kremvax-namesake))
+    (should (equal (get-text-property (1- (point)) 'help-echo)
+                   "Not the Guy Steele you trust: the same name, another key"))))
+
+(ert-deftest kremvax-test-people-moving ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (goto-char (point-min))
+    (kremvax-people-previous)
+    (should (bobp))
+    (should (equal (kremvax-test--messages (kremvax-people-previous))
+                   '("No earlier people or threads")))
+    (dotimes (_ 4) (kremvax-people-next))
+    (should (looking-at-p "   Guy Steele"))
+    (kremvax-people-next)
+    (should (looking-at-p "   Gerry Sussman"))
+    (goto-char (point-max))
+    (kremvax-people-previous)
+    (should (looking-at-p "   \"Which Common Lisp"))
+    (should (equal (kremvax-test--messages (kremvax-people-next))
+                   '("No more people or threads")))))
+
+(ert-deftest kremvax-test-people-untrust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--find "Guy Steele  ")
+    (kremvax-test--asking (list nil)
+      (kremvax-trust-author))
+    (should (equal kremvax-test--questions '("Stop trusting Guy Steele (npub1cky0ha…u7gk)? ")))
+    (should (= (length (kremvax-test--calls)) 3))
+    (kremvax-test--reply "untrust" (kremvax-test--json "untrust-copy"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You no longer trust Guy Steele; your trust list changes at the next sync (g)")))
+    (should (equal (last (kremvax-test--calls) 3)
+                   '("--json untrust npub1cky0haf6t7dlxe2uljmp4ale0p5tdlzvrw2rtswntte70r4j3essmpu7gk"
+                     "--json trusted" "--json muted")))
+    (should (looking-at-p "   Guy Steele  "))))
+
+(ert-deftest kremvax-test-people-trust-through-others ()
+  (kremvax-test--with-stand-in
+    (let ((mara-via (kremvax-test--person "untrust-via"))
+          (mara (kremvax-test--person "trust-via"))
+          (kaz (kremvax-test--person "trust")))
+      (kremvax-test--reply "trusted.once" (kremvax-test--trusted 2 (list kaz) (list mara-via)))
+      (kremvax-test--open-people nil kremvax-test--no-mutes)
+      (kremvax-test--reply "trusted" (kremvax-test--trusted 2 (list mara kaz) nil))
+      (kremvax-test--find "Mara")
+      (should (eq (car (kremvax-test--people-line)) 'through))
+      (kremvax-test--reply "trust" (kremvax-test--json "trust-via"))
+      (should (equal (kremvax-test--asking nil
+                       (kremvax-test--messages (kremvax-trust-author)))
+                     '("You trust Mara Lindqvist yourself now, not only through Guy Steele; your trust list goes out with the next sync (g)")))
+      (should (member "--json trust npub1tleve26heefqvq97kcq7y8yrhdwqgnm99229upel9qxwe3sg0x3sm809xm"
+                      (kremvax-test--calls)))
+      ;; Point went with her, to the people you trust.
+      (should (equal (kremvax-test--people-line)
+                     '(trusted . "5ff2ccab57ce520600beb601e21c83bb5c044f652a945e073f280cecc60879a3")))
+      (should (equal (seq-take (kremvax-test--lines) 3)
+                     '("People you trust (✓), on your public trust list"
+                       "   Mara Lindqvist  npub1tleve2…09xm"
+                       "   Kaz Ito         npub1c6dr2m…afl2"))))))
+
+(ert-deftest kremvax-test-people-distrust ()
+  (kremvax-test--with-stand-in
+    (let ((rex-via (kremvax-test--person "undistrust-rex"))
+          (rex (kremvax-test--person "distrust-rex"))
+          (kaz (kremvax-test--person "trust")))
+      (kremvax-test--reply "trusted.once" (kremvax-test--trusted 2 (list kaz) (list rex-via)))
+      (kremvax-test--open-people nil kremvax-test--no-mutes)
+      (kremvax-test--reply "trusted" (kremvax-test--trusted 2 (list kaz) nil (list rex)))
+      (kremvax-test--find "Rex")
+      (kremvax-test--reply "distrust" (kremvax-test--json "distrust-rex"))
+      (should (equal (kremvax-test--asking nil
+                       (kremvax-test--messages (kremvax-distrust-author)))
+                     '("You don't trust Rex: nobody's trust counts for them.  Kept on this machine; nothing was published")))
+      (should (member "--json distrust npub1skax40qtnl8mtxr4nmxyn697j9rer039x4sc62uqy4gfwhlw4phq3e2f6m"
+                      (kremvax-test--calls)))
+      (should (eq (car (kremvax-test--people-line)) 'distrusted))
+      (should (member "   Nobody yet: their trust lists come with each sync (g)." (kremvax-test--lines)))
+      ;; x again undoes it, and he is trusted through Frankie again.
+      (kremvax-test--reply "trusted" (kremvax-test--trusted 2 (list kaz) (list rex-via)))
+      (kremvax-test--reply "undistrust" (kremvax-test--json "undistrust-rex"))
+      (should (equal (kremvax-test--messages (kremvax-distrust-author))
+                     '("You no longer mark Rex as someone you don't trust, and trust them through Frankie again")))
+      (should (member "--json undistrust npub1skax40qtnl8mtxr4nmxyn697j9rer039x4sc62uqy4gfwhlw4phq3e2f6m"
+                      (kremvax-test--calls)))
+      (should (eq (car (kremvax-test--people-line)) 'through)))))
+
+(ert-deftest kremvax-test-people-unmute ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--find "Sam Whitfield")
+    (let ((err (should-error (kremvax-mute-thread) :type 'user-error)))
+      (should (equal (cadr err) "No thread on this line")))
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-sam"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Unmuted Sam Whitfield")))
+    (should (member "--json unmute author npub1y9nxz2dl0z3kf9dxumtywp52utxgz3vl34l3yy0u07mgl6udyrxspfzyrl"
+                    (kremvax-test--calls)))
+    (kremvax-test--find "Which Common Lisp")
+    (dolist (command (list #'kremvax-mute-author #'kremvax-trust-author #'kremvax-distrust-author))
+      (let ((err (should-error (funcall command) :type 'user-error)))
+        (should (equal (cadr err) "That's a thread you muted: M unmutes it"))))
+    (kremvax-test--reply "unmute-thread" (kremvax-test--json "unmute-thread-june"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("Unmuted the thread \"Which Common Lisp for a new project?\"")))
+    (should (member "--json unmute thread 1548402f7f0f5533328baf278a886a9d91dbeb13afcec6014960a020e8c3e924"
+                    (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-people-mute-trusted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--find "Frankie")
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-author"))
+    (kremvax-mute-author)
+    (should (member "--json mute author npub1g478rfv82m30qc9799c8d7czxgx9v8lkdvwpyttchhua7chy45equkt26q"
+                    (kremvax-test--calls)))
+    ;; On the line of someone muted, m unmutes them.
+    (kremvax-test--find "Lena")
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-author"))
+    (kremvax-mute-author)
+    (should (member "--json unmute author npub1fetapj6a5asvrlazxn46ga88h23c3ef6ff64tz03whm2az30caksrnew9m"
+                    (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-people-trust-by-npub ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (goto-char (point-max))
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-npub"))
+    (should (equal (kremvax-test--answering nil '("  npub1c8g38a3p8mzm27gc2urt0uj8e8hlqex9zxh4453x78ahmsmdvnaq5ftkrd ")
+                     (kremvax-test--messages (call-interactively #'kremvax-trust)))
+                   '("You trust npub1c8g38a…tkrd; your trust list goes out with the next sync (g), which fetches their profile too")))
+    (should (member "--json trust npub1c8g38a3p8mzm27gc2urt0uj8e8hlqex9zxh4453x78ahmsmdvnaq5ftkrd"
+                    (kremvax-test--calls)))
+    ;; Point goes to them, among the people you trust.
+    (should (looking-at-p "   Ken Thompson"))
+    (should (= (window-point) (point)))
+    (let ((err (should-error (kremvax-test--answering nil '("  ")
+                               (call-interactively #'kremvax-trust))
+                             :type 'user-error)))
+      (should (equal (cadr err) "No one given")))))
+
+(ert-deftest kremvax-test-people-trust-by-name ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-name"))
+    (should (equal (kremvax-test--messages (kremvax-trust "Kaz Ito"))
+                   '("You trust Kaz Ito (npub1c6dr2m…afl2); your trust list goes out with the next sync (g)")))
+    (kremvax-test--reply "trust" (kremvax-test--changed "trust-name"))
+    (should (equal (kremvax-test--messages (kremvax-trust "Kaz Ito"))
+                   '("You already trust Kaz Ito (npub1c6dr2m…afl2)")))
+    ;; Someone you trust through others, or don't trust, as People knew them.
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-via"))
+    (should (equal (kremvax-test--messages (kremvax-trust "Mara Lindqvist"))
+                   '("You trust Mara Lindqvist (npub1tleve2…09xm) yourself now, not only through Guy Steele; your trust list goes out with the next sync (g)")))
+    (kremvax-test--reply "trust" (string-replace "\"distrusted\":true" "\"distrusted\":false"
+                                                 (string-replace "\"trusted\":false" "\"trusted\":true"
+                                                                 (kremvax-test--json "distrust-rex"))))
+    (should (equal (kremvax-test--messages (kremvax-trust "Rex"))
+                   '("You trust Rex (npub1skax40…2f6m), and no longer mark them as someone you don't trust; your trust list goes out with the next sync (g)")))
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-name"))
+    (kremvax-test--reply "trusted" (kremvax-test--json "trusted"))
+    (kremvax-test--reply "muted" (format "{\"authors\":[{\"author\":%s,\"muted_at\":1797625787}],\"threads\":[]}"
+                                         (kremvax-test--person "trust-name")))
+    (revert-buffer)
+    (should (equal (kremvax-test--messages (kremvax-trust "Kaz Ito"))
+                   '("You trust Kaz Ito (npub1c6dr2m…afl2); your trust list goes out with the next sync (g).  You muted them, so their posts stay hidden")))))
+
+(ert-deftest kremvax-test-people-several-people ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--reply "trust.once" (kremvax-test--json "several-people") 1)
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-copy"))
+    (let* ((asked nil)
+           (messages
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (prompt collection &rest _)
+                         (setq asked (list prompt collection
+                                           (plist-get completion-extra-properties
+                                                      :annotation-function)))
+                         "npub1pdcrgf06v4d5xse8wqnrn3g4aykyfwx9a9ly4rl0syycffkjl47sdfj22a")))
+              (kremvax-test--messages (kremvax-trust "Guy Steele")))))
+      (should (equal (nth 0 asked)
+                     "2 people are called Guy Steele, and anyone can copy a name: which key did they give you? "))
+      (should (equal (nth 1 asked)
+                     '("npub1pdcrgf06v4d5xse8wqnrn3g4aykyfwx9a9ly4rl0syycffkjl47sdfj22a"
+                       "npub1cky0haf6t7dlxe2uljmp4ale0p5tdlzvrw2rtswntte70r4j3essmpu7gk")))
+      (should (equal (mapcar (nth 2 asked) (nth 1 asked)) '("" "  you trust them")))
+      (should (equal messages
+                     (list (concat "You trust Guy Steele (npub1pdcrgf…j22a); your trust list goes out with the next sync (g)\n"
+                                   "Careful: you also trust someone else called Guy Steele (npub1cky0ha…u7gk).  "
+                                   "Anyone can copy a name: if npub1pdcrgf…j22a isn't the key they gave you, t undoes it")))))
+    (should (equal (seq-filter (lambda (call) (string-prefix-p "--json trust " call))
+                               (kremvax-test--calls))
+                   '("--json trust Guy Steele"
+                     "--json trust npub1pdcrgf06v4d5xse8wqnrn3g4aykyfwx9a9ly4rl0syycffkjl47sdfj22a")))
+    ;; Choosing no one changes nothing.
+    (kremvax-test--reply "trust.once" (kremvax-test--json "several-people") 1)
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
+      (let ((err (should-error (kremvax-trust "Guy Steele") :type 'user-error)))
+        (should (equal (cadr err) "No one chosen"))))))
+
+(ert-deftest kremvax-test-person-notes ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "trusted" (kremvax-test--json "trusted"))
+    (kremvax-test--reply "muted" (format "{\"authors\":[{\"author\":%s,\"muted_at\":1797625787}],\"threads\":[]}"
+                                         (kremvax-test--person "undistrust-rex")))
+    ;; Without People, it asks Kremvax.
+    (should (equal (kremvax--person-notes
+                    '("npub1skax40qtnl8mtxr4nmxyn697j9rer039x4sc62uqy4gfwhlw4phq3e2f6m"
+                      "npub1eca3gsnmm7yg3"
+                      "npub1tleve26heefqvq97kcq7y8yrhdwqgnm99229upel9qxwe3sg0x3sm809xm"
+                      "npub1g478rfv82m30qc9799c8d7czxgx9v8lkdvwpyttchhua7chy45equkt26q"))
+                   '(("npub1skax40qtnl8mtxr4nmxyn697j9rer039x4sc62uqy4gfwhlw4phq3e2f6m"
+                      . "you don't trust them, you muted them")
+                     ("npub1tleve26heefqvq97kcq7y8yrhdwqgnm99229upel9qxwe3sg0x3sm809xm"
+                      . "you trust them through Guy Steele")
+                     ("npub1g478rfv82m30qc9799c8d7czxgx9v8lkdvwpyttchhua7chy45equkt26q"
+                      . "you trust them"))))
+    (should (equal (kremvax-test--calls) '("--json trusted" "--json muted")))))
+
+(ert-deftest kremvax-test-people-not-a-person ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--reply "trust" (kremvax-test--json "not-a-person") 1)
+    (let ((err (should-error (kremvax-trust "Nobody Here") :type 'user-error)))
+      (should (equal (cadr err)
+                     "kremvax: Nobody Here is not a public key (npub1...), a post in the local store, or the name of anyone whose profile is stored here")))))
+
+(ert-deftest kremvax-test-trust-depth ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--reply "trust-depth" (kremvax-test--json "trust-depth"))
+    (kremvax-test--reply "trust-depth-3" (kremvax-test--json "trust-depth-3"))
+    (should (equal (kremvax-test--messages (kremvax-trust-deeper))
+                   '("Trust depth 3: you trust the people on your trust list, the people they trust, and the people those trust; trust lists not fetched yet come with the next sync (g)")))
+    (should (equal (last (kremvax-test--calls) 4)
+                   '("--json trust-depth" "--json trust-depth 3" "--json trusted" "--json muted")))
+    (kremvax-test--reply "trust-depth-1" (kremvax-test--json "trust-depth-1"))
+    (should (equal (kremvax-test--messages (kremvax-trust-shallower))
+                   '("Trust depth 1: you trust only the people on your trust list")))
+    (should (member "--json trust-depth 1" (kremvax-test--calls)))
+    ;; At either end, nothing changes.
+    (kremvax-test--reply "trust-depth" (kremvax-test--changed "trust-depth-3"))
+    (let ((calls (length (kremvax-test--calls))))
+      (should (equal (kremvax-test--messages (kremvax-trust-deeper))
+                     '("The trust depth is already 3, the most it goes: you trust the people on your trust list, the people they trust, and the people those trust")))
+      (kremvax-test--reply "trust-depth" (kremvax-test--changed "trust-depth-1"))
+      (should (equal (kremvax-test--messages (kremvax-trust-shallower))
+                     '("The trust depth is already 1, the least: you trust only the people on your trust list")))
+      (should (equal (nthcdr calls (kremvax-test--calls))
+                     '("--json trust-depth" "--json trust-depth"))))))
+
+(ert-deftest kremvax-test-trust-depth-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--reply "trust-depth" "{\"depth\":3,\"max\":4,\"changed\":false}")
+    (kremvax-test--reply "trust-depth-4" (kremvax-test--json "trust-depth-too-deep") 1)
+    (let ((err (should-error (kremvax-trust-deeper) :type 'user-error)))
+      (should (equal (cadr err) "kremvax: the trust depth goes from 1 to 3, not 4")))))
+
+(ert-deftest kremvax-test-people-open-thread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (let ((err (should-error (kremvax-people-open) :type 'user-error)))
+      (should (equal (cadr err) "Only a thread you muted opens")))
+    (kremvax-test--find "Which Common Lisp")
+    (kremvax-test--reply "show" (kremvax-test--json "show"))
+    (kremvax-people-open)
+    (should (member "--json show 1548402f7f0f5533328baf278a886a9d91dbeb13afcec6014960a020e8c3e924"
+                    (kremvax-test--calls)))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax thread*"
+      (kremvax-thread-quit))
+    (should (eq (window-buffer) (get-buffer "*kremvax people*")))))
+
+(ert-deftest kremvax-test-people-copy-npub ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--find "Casey")
+    (let ((kill-ring nil))
+      (should (equal (kremvax-test--messages (kremvax-people-copy-npub))
+                     '("Copied Casey's npub, npub1eca3gswm0tyvarlru0vfpvmhfqgjmlufm3gfhsaj04ak7xunh04s6q7yg3")))
+      (should (equal (car kill-ring) "npub1eca3gswm0tyvarlru0vfpvmhfqgjmlufm3gfhsaj04ak7xunh04s6q7yg3")))
+    (kremvax-test--find "Which Common Lisp")
+    (should-error (kremvax-people-copy-npub) :type 'user-error)))
+
+(ert-deftest kremvax-test-people-from-groups-and-back ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "trusted" (kremvax-test--json "trusted"))
+    (kremvax-test--reply "muted" (kremvax-test--json "people-muted"))
+    (kremvax)
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    (execute-kbd-macro (kbd "T"))
+    (should (eq (window-buffer) (get-buffer "*kremvax people*")))
+    (execute-kbd-macro (kbd "q"))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))))
+
+(ert-deftest kremvax-test-people-redraws-with-the-others ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-people)
+    (kremvax-test--find "Casey")
+    (kremvax-test--reply "trusted" (string-replace "\"depth\":3" "\"depth\":2" (kremvax-test--json "trusted")))
+    (kremvax--refresh-all)
+    (should (equal (kremvax--people-header) " People · trust depth 2: + and - change it"))
+    (should (looking-at-p "   Casey"))))
+
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

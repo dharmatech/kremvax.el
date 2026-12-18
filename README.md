@@ -6,10 +6,10 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Early alpha.** Six of the eight phases of the first version are
+**Early alpha.** Seven of the eight phases of the first version are
 done: the groups you follow, a group's threads, reading a thread,
-trusting and muting from Emacs, writing, and Browse. People comes
-next.
+trusting and muting from Emacs, writing, Browse, and People. The
+release comes next.
 See [the design](docs/design.md).
 
 kremvax.el is a thin front end. It runs the `kremvax` command with
@@ -47,6 +47,13 @@ Kremvax, in Rust.
   last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
   a group without subscribing, and `u` subscribes. The first time, it
   scans your relays in the background, and `S` scans again.
+- **People,** with `T`: the people you trust, the people you trust
+  through them and through whom, the people you don't trust, and the
+  people and threads you muted. On each line, `t`, `x`, `m` and `M`
+  undo what put it there, as they act on a post. `T` there trusts
+  someone by the `npub` they gave you, or by name; a name two people
+  use asks which key you were given. `+` and `-` change how far your
+  trust spreads.
 - **Gnus's keys:** `n` and `p` to what is unread, `^` to a post's
   parent, and `SPC` to read on through every thread with unread posts,
   then on to the next group.

@@ -1,8 +1,8 @@
 # kremvax.el: design of the first version
 
 Date: 2026-12-18. Status: designed, with the decisions in section 8
-taken as recommended. Phases 1 to 6 of section 5 are built; People and
-the release are still to come.
+taken as recommended. Phases 1 to 7 of section 5 are built; the
+release is still to come.
 
 `kremvax.el` is an Emacs client for Kremvax. It runs the `kremvax`
 command with `--json` and draws what it prints. It has no Nostr code
@@ -285,12 +285,91 @@ Decided 2026-12-18, when building phase 6:
 
 ### People
 
+```text
+ People · trust depth 3: + and - change it · synced 12:04
+
+People you trust (✓), on your public trust list
+   Ken Thompson     npub1c8g38a…tkrd
+   Avery            npub19w6vft…8xlk
+   Guy Steele       npub1cky0ha…u7gk
+
+Trusted through them, at trust depth 3 (✓ via)
+   Mara Lindqvist   npub1tleve2…09xm  via Guy Steele
+   Blake            npub1r2syly…qaqw  via Avery
+   Casey            npub1eca3gs…7yg3  via Avery → Blake
+
+People you don't trust (✗), kept on this machine
+   Rex              npub1skax40…2f6m
+
+Muted, kept on this machine
+   Lena Novak       npub1fetapj…ew9m
+   "Which Common Lisp for a new project?" in comp.lang.lisp
+```
+
 From `trusted` and `muted`: the people you trust, the people you trust
 through them, the people you don't trust, and the people and threads
 you muted. On each line a key undoes it (`untrust`, `distrust`,
 `undistrust`, `unmute`). `+` and `-` change the trust depth, and `T`
 trusts someone by the `npub` they gave you, or by name. Typing a name
 is the only way to reach `several_people` (see section 2).
+
+Each list is in Kremvax's order: the people you trust most recent
+first, the people trusted through them nearest first. A person shows
+their short `npub`, `!` beside the name of someone with the name of a
+person you trust, and, if muted, their trust mark. A muted thread
+whose first post isn't stored shows as "A thread not stored here".
+An empty part says how to fill it. After a change, point stays on the
+same person, even when they move to another part, so the same key
+undoes it.
+
+| Key | Does |
+|---|---|
+| `t` | On someone you trust: stop trusting them (asks). On anyone else: trust them yourself |
+| `x` | On someone you don't trust: undo it. On anyone else: mark them as someone you don't trust (asks if you trust them yourself) |
+| `m` | Unmute the person on the line, or mute them |
+| `M` | Unmute the thread on the line |
+| `T` | Trust someone by the `npub` they gave you, or by name; point goes to them |
+| `+`, `-` | Trust depth one more, one less, from 1 to `max` |
+| `RET` | Open the thread you muted on this line |
+| `n`, `p` | Next, previous person or thread |
+| `W` | Copy the `npub` of the person on the line |
+| `g`, `?` | As in groups |
+| `q` | Back |
+
+The messages are those of `t`, `x`, `m` and `M` on a post. `T` names
+the person with their key, and when Kremvax has no profile for them
+yet, says the next sync fetches it. `+` and `-` run `trust-depth` to
+learn the depth and its `max`, then `trust-depth N`, and change
+nothing at either end. Like `t`, none of them starts a sync.
+
+Decided 2026-12-18, when building phase 7:
+
+1. **The keys on a line.** **Decided:** the keys on a post. `t`, `x`,
+   `m` and `M` act on the person or the thread on the line as they do
+   on a post, with the same questions and messages: `t` on someone you
+   trust asks, then stops trusting them; `x` on someone you trust
+   through others marks them as someone you don't trust (the GUI's
+   "Don't trust"), and on someone you don't trust undoes it; `m`
+   unmutes a person, and `M` a thread. One key for one meaning,
+   wherever the person shows.
+2. **People's own `T`.** **Decided:** `T`, as designed. It trusts
+   someone by the `npub` they gave you, or by name, as `U` subscribes
+   to a group by name while `u` acts on the line. Nothing else in
+   People uses it, so `T T` from the groups buffer trusts someone by
+   key.
+3. **What `+` and `-` say.** **Decided:** whom the depth now reaches,
+   in the CLI's words ("Trust depth 3: you trust the people on your
+   trust list, the people they trust, and the people those trust"),
+   and, going deeper, that the people farther away are marked after the
+   next sync. No sync starts, as with `t`. At 1, or at the most, they
+   say so and change nothing. As built, going deeper says "trust lists
+   not fetched yet come with the next sync": Kremvax keeps the trust
+   lists it fetched, so a depth lowered and raised again reaches the
+   people on them at once.
+4. **The people you trust through others.** **Decided:** all of them,
+   nearest first, each with the whole path, such as "via Avery → Blake
+   → Casey". The GUI lists 50; at depth 3 on public relays there may be
+   thousands, which a buffer holds, and `C-s` finds anyone.
 
 ## 2. Calling `kremvax`
 
@@ -325,7 +404,7 @@ Errors, by kind:
 | Kind | Emacs does |
 |---|---|
 | `not_initialized` | Offers to make an identity: asks for relays (the two public defaults, saying anyone can read them, or a URL) and your name, then runs `init` and `profile set --name`. For a key you already have, it says to run `kremvax init --import` in a terminal, so the secret key never passes through Emacs |
-| `several_people` | `completing-read` over the `npubs`, then runs the command again with the one chosen |
+| `several_people` | `completing-read` over the `npubs`, each noted with what you know of them (you trust them, through whom, you don't trust them, you muted them), then runs the command again with the one chosen |
 | `thread_missing`, `sync_first` | Offers to sync |
 | `no_relays` | Says how to add one |
 | `unreached` | Names each relay and its problem |
