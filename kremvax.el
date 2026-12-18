@@ -40,6 +40,7 @@
 
 (require 'seq)
 (require 'text-property-search)
+(require 'goto-addr)
 
 ;;;; Customization
 
@@ -65,6 +66,10 @@ otherwise Kremvax's usual home."
   "Whether \\[kremvax] starts a sync in the background when it starts."
   :type 'boolean)
 
+(defcustom kremvax-indent 2
+  "How many columns each level of replies is indented in a thread."
+  :type 'natnum)
+
 (defface kremvax-unread '((t :inherit bold))
   "Face for groups with posts you haven't read.")
 
@@ -79,6 +84,24 @@ otherwise Kremvax's usual home."
 
 (defface kremvax-namesake '((t :inherit warning))
   "Face for the mark of someone with the name of a person you trust: !.")
+
+(defface kremvax-new '((t :inherit (bold font-lock-function-name-face)))
+  "Face for \"new\" on the posts you hadn't read.")
+
+(defface kremvax-author '((t :inherit bold))
+  "Face for the name of a post's author.")
+
+(defface kremvax-subject '((t :inherit bold))
+  "Face for a thread's subject, and for a reply that changes it.")
+
+(defface kremvax-muted '((t :inherit shadow))
+  "Face for the posts of people you muted.")
+
+(defface kremvax-quote '((t :inherit font-lock-comment-face))
+  "Face for quoted lines in a post, which start with >.")
+
+(defface kremvax-code '((t :inherit font-lock-constant-face))
+  "Face for code in a post: `inline' and in fenced blocks.")
 
 (defconst kremvax-minimum-version "0.1.0-alpha.8"
   "The first Kremvax release this package works with.")
@@ -467,11 +490,11 @@ said in place of \"Syncing...\"."
 
 ;;;; Redrawing
 
-(defun kremvax--refresh-all ()
-  "Redraw every Kremvax buffer from the local store."
+(defun kremvax--refresh-all (&optional except)
+  "Redraw every Kremvax buffer from the local store, but EXCEPT."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (when kremvax--refresh
+      (when (and kremvax--refresh (not (eq buffer except)))
         (condition-case err
             (funcall kremvax--refresh)
           (error (message "%s" (kremvax--describe-error err))))))))
@@ -993,9 +1016,7 @@ Interactively, read its name, completing from the groups seen so far."
                                   (remq fold kremvax--unfolded)
                                 (cons fold kremvax--unfolded)))
       (kremvax--threads-render))
-     (thread
-      (user-error "Reading a thread comes in phase 3; in a terminal, try: kremvax show %s"
-                  (substring thread 0 8)))
+     (thread (kremvax-thread-show thread))
      (t (user-error "No thread on this line")))))
 
 (defun kremvax-threads-next-unread ()
@@ -1030,9 +1051,460 @@ Interactively, read its name, completing from the groups seen so far."
     (kremvax-subscribe kremvax--group)))
 
 (defun kremvax-threads-quit ()
-  "Close this thread list and go back."
+  "Close this thread list and go back to the groups, as Gnus does."
   (interactive nil kremvax-threads-mode)
+  (quit-window t)
+  (let ((groups (get-buffer "*kremvax*")))
+    (when groups
+      (switch-to-buffer groups))))
+
+;;;; A thread
+
+(defvar-local kremvax--thread-id nil
+  "The id of the thread this buffer shows, its first post.")
+
+(defvar-local kremvax--show nil
+  "What `kremvax show' printed, for this thread buffer.")
+
+(defvar-local kremvax--new-posts nil
+  "The ids of the posts that were unread when this thread was opened.
+`kremvax show' marks a thread read, so the posts it reports as unread
+are remembered here, and stay new when the thread is drawn again.")
+
+(defvar-local kremvax--expanded nil
+  "The folded lines of this thread that are open.
+Each is a post id: the first post of a run of hidden posts, or a
+muted post.")
+
+(defvar-local kremvax--all nil
+  "Whether this thread shows every post, whatever the reading mode.")
+
+(defvar-local kremvax--next-group nil
+  "The group \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to, once this group has nothing unread.")
+
+(defvar-keymap kremvax-thread-mode-map
+  :doc "Keys in a Kremvax thread."
+  "RET" #'kremvax-thread-toggle
+  "SPC" #'kremvax-thread-scroll
+  "n" #'kremvax-thread-next-new
+  "p" #'kremvax-thread-previous-new
+  "N" #'kremvax-thread-next-post
+  "P" #'kremvax-thread-previous-post
+  "^" #'kremvax-thread-parent
+  "A" #'kremvax-thread-toggle-all
+  "w" #'kremvax-thread-copy-id
+  "W" #'kremvax-thread-copy-npub
+  "/" #'kremvax-reading-mode
+  "g" #'kremvax-sync
+  "q" #'kremvax-thread-quit)
+
+(define-derived-mode kremvax-thread-mode special-mode "Kremvax Thread"
+  "Major mode for a Kremvax thread, laid out by the reading mode.
+Posts that were unread when the thread opened say new.  A run of
+posts by people you don't know may be folded into one line, and a
+muted person's post is one line too: \\<kremvax-thread-mode-map>\\[kremvax-thread-toggle] shows them.
+
+\\{kremvax-thread-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--thread-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--thread-draw t)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--thread-header)))
+  (setq truncate-lines nil)
+  (visual-line-mode 1))
+
+(defun kremvax--left-out ()
+  "Count the posts of this thread that the reading mode left out."
+  (let ((drawn (make-hash-table)))
+    (seq-doseq (line (alist-get 'lines kremvax--show))
+      (if (alist-get 'post line)
+          (puthash (alist-get 'post line) t drawn)
+        (seq-doseq (index (alist-get 'hidden line))
+          (puthash index t drawn))))
+    (- (length (alist-get 'posts kremvax--show)) (hash-table-count drawn))))
+
+(defun kremvax--thread-header ()
+  "The header line of a thread."
+  (let ((left-out (kremvax--left-out))
+        (mode (alist-get 'mode kremvax--show)))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list (kremvax--clean-line (alist-get 'group kremvax--show))
+                          (and mode (concat "People you don't know: "
+                                            (kremvax--mode-words mode)))
+                          (cond (kremvax--all
+                                 (substitute-command-keys
+                                  "everything shown: \\<kremvax-thread-mode-map>\\[kremvax-thread-toggle-all] goes back"))
+                                ((> left-out 0)
+                                 (concat (kremvax--count left-out "post")
+                                         " from people you don't know left out: "
+                                         (substitute-command-keys
+                                          "\\<kremvax-thread-mode-map>\\[kremvax-thread-toggle-all] shows them"))))
+                          (pcase (alist-get 'muted kremvax--show)
+                            ("thread" "you muted this thread")
+                            ("author" "you muted its author"))
+                          (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
+              " · ")))))
+
+(defun kremvax--changed-subjects ()
+  "The posts of this thread that change its subject, with their subjects.
+Return a hash table from post id to the new subject."
+  (let ((subjects (make-hash-table :test #'equal))
+        (changed (make-hash-table :test #'equal))
+        (root (alist-get 'subject kremvax--show)))
+    (seq-doseq (post (alist-get 'posts kremvax--show))
+      (let* ((id (alist-get 'id post))
+             (parent (alist-get 'parent post))
+             (inherited (or (and parent (gethash parent subjects)) root))
+             (own (alist-get 'subject post)))
+        (puthash id (or own inherited) subjects)
+        (when (and own (not (equal own inherited)))
+          (puthash id own changed))))
+    changed))
+
+(defun kremvax--body-text (body)
+  "BODY, a post's text, cleaned and with faces for quotes and code.
+A null BODY is a deleted post."
+  (if (null body)
+      (propertize "(deleted)" 'face 'kremvax-hidden)
+    (let ((fenced nil))
+      (mapconcat
+       (lambda (line)
+         (cond
+          ((string-match-p "\\`[ \t]*```" line)
+           (setq fenced (not fenced))
+           (propertize line 'face 'kremvax-hidden))
+          (fenced (propertize line 'face 'kremvax-code))
+          ((string-prefix-p ">" line) (propertize line 'face 'kremvax-quote))
+          (t (let ((start 0))
+               (while (string-match "`[^`\n]+`" line start)
+                 (add-face-text-property (match-beginning 0) (match-end 0)
+                                         'kremvax-code nil line)
+                 (setq start (match-end 0))))
+             line)))
+       (split-string (string-trim-right (kremvax--clean body)) "\n")
+       "\n"))))
+
+(defun kremvax--indent (depth &optional more)
+  "Spaces for a post at DEPTH, and MORE columns."
+  (make-string (+ (* depth kremvax-indent) (or more 0)) ?\s))
+
+(defun kremvax--insert-post (post changed &optional toggle)
+  "Insert POST in full.
+CHANGED holds the subjects of the posts that change the subject.
+TOGGLE, if non-nil, is the note for a muted post that can fold again."
+  (let* ((id (alist-get 'id post))
+         (author (alist-get 'author post))
+         (depth (or (alist-get 'depth post) 0))
+         (new (and (member id kremvax--new-posts) t))
+         (marks (kremvax--person-marks author))
+         (subject (gethash id changed))
+         (start (point)))
+    (insert (propertize (kremvax--person-name author) 'face 'kremvax-author)
+            (if (string-empty-p marks) "" (concat " " marks))
+            (propertize (concat " · " (format-time-string
+                                       "%Y-%m-%d %H:%M" (alist-get 'created_at post)))
+                        'face 'kremvax-hidden)
+            (if new (concat " · " (propertize "new" 'face 'kremvax-new)) "")
+            (if (alist-get 'shares_trusted_name author)
+                (propertize (concat " · not the " (kremvax--person-name author)
+                                    " you trust")
+                            'face 'kremvax-namesake)
+              "")
+            (if (alist-get 'pending post)
+                (propertize " · not sent yet" 'face 'kremvax-hidden) "")
+            (if (alist-get 'missing_parent post)
+                (propertize " · a reply to a post not stored" 'face 'kremvax-hidden) "")
+            (or toggle "")
+            "\n")
+    (add-text-properties start (point)
+                         (list 'kremvax-post-start id
+                               'kremvax-new-start new
+                               'kremvax-toggle (and toggle id)
+                               'line-prefix (kremvax--indent depth)
+                               'wrap-prefix (kremvax--indent depth)))
+    (let ((body-start (point)))
+      (when subject
+        (insert (propertize (concat "Subject: " (kremvax--clean-line subject))
+                            'face 'kremvax-subject)
+                "\n"))
+      (insert (kremvax--body-text (alist-get 'body post)) "\n\n")
+      (add-text-properties body-start (point)
+                           (list 'line-prefix (kremvax--indent depth 2)
+                                 'wrap-prefix (kremvax--indent depth 2))))
+    (put-text-property start (point) 'kremvax-post id)))
+
+(defun kremvax--insert-folded (text key depth &optional post)
+  "Insert TEXT as a folded line at DEPTH, which RET opens by KEY.
+POST is the id of the post it stands for, if it stands for one."
+  (insert (propertize text 'face 'kremvax-hidden) "\n\n")
+  (add-text-properties (- (point) (length text) 2) (point)
+                       (list 'kremvax-toggle key
+                             'kremvax-post post
+                             'line-prefix (kremvax--indent depth)
+                             'wrap-prefix (kremvax--indent depth 1))))
+
+(defun kremvax--insert-line (line posts changed)
+  "Insert LINE, from the `lines' of `kremvax show', with its POSTS.
+CHANGED holds the subjects of the posts that change the subject."
+  (let ((index (alist-get 'post line))
+        (run (alist-get 'hidden line))
+        (depth (or (alist-get 'depth line) 0)))
+    (cond
+     (index
+      (let* ((post (aref posts index))
+             (id (alist-get 'id post)))
+        (cond
+         ((not (alist-get 'muted post))
+          (kremvax--insert-post post changed))
+         ((member id kremvax--expanded)
+          (kremvax--insert-post post changed
+                                (propertize " · muted: RET hides it" 'face 'kremvax-muted)))
+         (t
+          (kremvax--insert-folded
+           (concat (kremvax--person-name (alist-get 'author post)) " · muted: RET shows it")
+           id depth id)))))
+     (run
+      (let* ((key (alist-get 'id (aref posts (aref run 0))))
+             (open (member key kremvax--expanded))
+             (many (> (length run) 1)))
+        (kremvax--insert-folded
+         (format "(%s from people you don't know: RET %s)"
+                 (kremvax--count (length run) "post")
+                 (concat (if open "hides " "shows ") (if many "them" "it")))
+         key depth)
+        (when open
+          (seq-doseq (index run)
+            (kremvax--insert-post (aref posts index) changed))))))))
+
+(defun kremvax--thread-render ()
+  "Draw this thread again from what `kremvax show' printed."
+  (let ((posts (alist-get 'posts kremvax--show))
+        (changed (kremvax--changed-subjects)))
+    (kremvax--redraw
+     'kremvax-post
+     (lambda ()
+       (insert (propertize (or (kremvax--clean-line (alist-get 'subject kremvax--show)) "")
+                           'face 'kremvax-subject)
+               "\n\n")
+       (if kremvax--all
+           (seq-doseq (post posts)
+             (kremvax--insert-post post changed))
+         (seq-doseq (line (alist-get 'lines kremvax--show))
+           (kremvax--insert-line line posts changed)))
+       (goto-address-fontify (point-min) (point-max))))))
+
+(defun kremvax--thread-take (data)
+  "Show DATA, what `kremvax show' printed, keeping the posts that were new."
+  (seq-doseq (post (alist-get 'posts data))
+    (when (and (alist-get 'unread post)
+               (not (member (alist-get 'id post) kremvax--new-posts)))
+      (push (alist-get 'id post) kremvax--new-posts)))
+  (setq kremvax--show data)
+  (kremvax--thread-render))
+
+(defun kremvax--thread-draw (&optional always)
+  "Read this thread again and redraw it, if it is in a window, or ALWAYS.
+A thread nobody is looking at isn't read again, since reading it
+marks it read."
+  (when (or always (get-buffer-window (current-buffer) t))
+    (kremvax--thread-take (kremvax--run "show" kremvax--thread-id))))
+
+(defun kremvax--threads-buffer (group)
+  "The thread list of GROUP, if there is one."
+  (get-buffer (format "*kremvax: %s*" (kremvax--clean-line group))))
+
+(defun kremvax-thread-show (id)
+  "Show the thread that the post ID is in, and mark it read."
+  (interactive (list (string-trim (read-string "Post id: "))))
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((data (kremvax--run "show" id))
+           (buffer (get-buffer-create "*kremvax thread*")))
+      (with-current-buffer buffer
+        (unless (derived-mode-p 'kremvax-thread-mode)
+          (kremvax-thread-mode))
+        (unless (equal (alist-get 'id data) kremvax--thread-id)
+          (setq kremvax--thread-id (alist-get 'id data)
+                kremvax--new-posts nil
+                kremvax--expanded nil
+                kremvax--all nil
+                kremvax--next-group nil))
+        (kremvax--thread-take data)
+        (goto-char (point-min))
+        (kremvax--next-line-where 'kremvax-new-start 1))
+      (let ((list (kremvax--threads-buffer (alist-get 'group data))))
+        (when list
+          (with-current-buffer list
+            (let ((match (save-excursion
+                           (goto-char (point-min))
+                           (text-property-search-forward
+                            'kremvax-thread (alist-get 'id data) t))))
+              (when match
+                (goto-char (prop-match-beginning match)))))))
+      (pop-to-buffer-same-window buffer)
+      (kremvax--refresh-all buffer))))
+
+(defun kremvax-thread-quit ()
+  "Close this thread and go back."
+  (interactive nil kremvax-thread-mode)
   (quit-window t))
+
+(defun kremvax-thread-toggle ()
+  "Show the folded posts on this line, or fold them again."
+  (interactive nil kremvax-thread-mode)
+  (let ((key (get-text-property (line-beginning-position) 'kremvax-toggle)))
+    (unless key
+      (user-error "Nothing is folded on this line"))
+    (setq kremvax--expanded (if (member key kremvax--expanded)
+                                (remove key kremvax--expanded)
+                              (cons key kremvax--expanded)))
+    (kremvax--thread-render)))
+
+(defun kremvax-thread-toggle-all ()
+  "Show every post in this thread, or go back to the reading mode."
+  (interactive nil kremvax-thread-mode)
+  (setq kremvax--all (not kremvax--all))
+  (kremvax--thread-render)
+  (force-mode-line-update))
+
+(defun kremvax-thread-next-new ()
+  "Go to the next post that was new."
+  (interactive nil kremvax-thread-mode)
+  (unless (kremvax--next-line-where 'kremvax-new-start 1)
+    (message "No more new posts")))
+
+(defun kremvax-thread-previous-new ()
+  "Go to the previous post that was new."
+  (interactive nil kremvax-thread-mode)
+  (unless (kremvax--next-line-where 'kremvax-new-start -1)
+    (message "No earlier new posts")))
+
+(defun kremvax-thread-next-post ()
+  "Go to the next post."
+  (interactive nil kremvax-thread-mode)
+  (unless (kremvax--next-line-where 'kremvax-post-start 1)
+    (message "No more posts")))
+
+(defun kremvax-thread-previous-post ()
+  "Go to the previous post."
+  (interactive nil kremvax-thread-mode)
+  (unless (kremvax--next-line-where 'kremvax-post-start -1)
+    (message "No earlier posts")))
+
+(defun kremvax--post-at-point ()
+  "The post at point, from what `kremvax show' printed, or nil."
+  (let ((id (get-text-property (point) 'kremvax-post)))
+    (and id (seq-find (lambda (post) (equal (alist-get 'id post) id))
+                      (alist-get 'posts kremvax--show)))))
+
+(defun kremvax-thread-parent ()
+  "Go to the post that the post at point replies to."
+  (interactive nil kremvax-thread-mode)
+  (let* ((post (or (kremvax--post-at-point) (user-error "No post here")))
+         (parent (or (alist-get 'parent post)
+                     (user-error "This is the first post")))
+         (match (save-excursion
+                  (goto-char (point-min))
+                  (text-property-search-forward 'kremvax-post parent t))))
+    (if match
+        (goto-char (prop-match-beginning match))
+      (user-error "Its parent is folded away: RET on the folded line shows it"))))
+
+(defun kremvax-thread-copy-id ()
+  "Copy the full id of the post at point."
+  (interactive nil kremvax-thread-mode)
+  (let ((id (alist-get 'id (or (kremvax--post-at-point) (user-error "No post here")))))
+    (kill-new id)
+    (message "Copied the post's id, %s" id)))
+
+(defun kremvax-thread-copy-npub ()
+  "Copy the npub of the author of the post at point."
+  (interactive nil kremvax-thread-mode)
+  (let* ((author (alist-get 'author (or (kremvax--post-at-point)
+                                        (user-error "No post here"))))
+         (npub (alist-get 'npub author)))
+    (kill-new npub)
+    (message "Copied %s's npub, %s" (kremvax--person-name author) npub)))
+
+(defun kremvax--unread-threads (data)
+  "The ids of the threads with unread posts in DATA, from `kremvax threads'.
+Threads behind the line, of people you don't know or muted, are left out."
+  (seq-keep (lambda (thread)
+              (and (> (or (alist-get 'unread thread) 0) 0)
+                   (not (alist-get 'hidden thread))
+                   (not (alist-get 'muted thread))
+                   (alist-get 'id thread)))
+            (alist-get 'threads data)))
+
+(defun kremvax--next-unread-thread (data current)
+  "The id of the thread with unread posts after CURRENT in DATA.
+DATA is what `kremvax threads' printed.  If none comes after CURRENT,
+look from the top.  Threads behind the line are left out."
+  (let* ((threads (append (alist-get 'threads data) nil))
+         (after (cdr (seq-drop-while (lambda (thread)
+                                       (not (equal (alist-get 'id thread) current)))
+                                     threads)))
+         (unread (lambda (thread)
+                   (and (member (alist-get 'id thread) (kremvax--unread-threads data))
+                        (not (equal (alist-get 'id thread) current))))))
+    (alist-get 'id (or (seq-find unread after) (seq-find unread threads)))))
+
+(defun kremvax--after (item items)
+  "The first of ITEMS after ITEM, or else the first of ITEMS that isn't ITEM."
+  (or (cadr (member item items))
+      (seq-find (lambda (other) (not (equal other item))) items)))
+
+(defun kremvax--open-first-unread (group)
+  "Open the thread list of GROUP, then its first thread with unread posts.
+The thread list of the group being left is closed, as Gnus does."
+  (let ((old (kremvax--threads-buffer (alist-get 'group kremvax--show))))
+    (when old
+      (kill-buffer old)))
+  (kremvax-threads group)
+  (let ((id (car (kremvax--unread-threads kremvax--threads))))
+    (if id
+        (kremvax-thread-show id)
+      (message "Nothing unread in %s" (kremvax--clean-line group)))))
+
+(defun kremvax-thread-next-unread-thread ()
+  "Open the next thread with unread posts in this group.
+When the group has none, say which group comes next; called again,
+open that group's first thread with unread posts."
+  (interactive nil kremvax-thread-mode)
+  (kremvax--with-errors
+    (let* ((group (alist-get 'group kremvax--show))
+           (thread (and (not kremvax--next-group)
+                        (kremvax--next-unread-thread (kremvax--run "threads" group)
+                                                     kremvax--thread-id))))
+      (cond
+       (kremvax--next-group
+        (kremvax--open-first-unread kremvax--next-group))
+       (thread (kremvax-thread-show thread))
+       (t
+        (let ((next (kremvax--after
+                     group
+                     (seq-keep (lambda (entry)
+                                 (and (or (> (or (alist-get 'unread entry) 0) 0)
+                                          (equal (alist-get 'group entry) group))
+                                      (alist-get 'group entry)))
+                               (alist-get 'groups (kremvax--run "groups"))))))
+          (if (or (not next) (equal next group))
+              (message "No more unread posts")
+            (setq kremvax--next-group next)
+            (message (substitute-command-keys
+                      "No more unread threads in %s; \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to %s")
+                     (kremvax--clean-line group) (kremvax--clean-line next)))))))))
+
+(defun kremvax-thread-scroll ()
+  "Scroll on through the thread, then on to the next thread with unread posts."
+  (interactive nil kremvax-thread-mode)
+  (if (< (window-end nil t) (point-max))
+      (scroll-up-command)
+    (kremvax-thread-next-unread-thread)))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here
