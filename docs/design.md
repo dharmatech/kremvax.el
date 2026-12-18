@@ -8,9 +8,12 @@ command with `--json` and draws what it prints. It has no Nostr code
 of its own: trust, who is known in a thread, reading modes and runs of
 hidden posts are all decided in Rust, and the Elisp only draws them and
 sends keys back as commands. It's a demonstration and an invitation to
-the Emacs community. The GUI stays the main client, and this one isn't
-kept in step with it after launch. People are welcome to fork it, or to
-write a native Elisp client or a Gnus backend (`nnkremvax`).
+the Emacs community. The GUI stays the main client; this one aims for
+parity with it in its first version. After that, if people use it, it
+may be brought up to date with the GUI from time to time, and two
+front ends on one `--json` output are a good test of Kremvax's
+semantics. People are welcome to fork it, or to write a native Elisp
+client or a Gnus backend (`nnkremvax`).
 
 The contract it relies on is `docs/json-output.md` in the main
 repository (Kremvax 0.1.0-alpha.8 or later).
@@ -93,8 +96,8 @@ start folded, as in the GUI.
 | `RET`, `SPC` | Open the thread (on a folded line: unfold it) |
 | `n`, `p` | Next, previous thread with unread posts |
 | `N`, `P` | Next, previous thread |
-| `t`, `x`, `m` | Trust, don't trust, mute the thread's author |
-| `M` | Mute the thread |
+| `t`, `x`, `m` | Trust, don't trust, mute the thread's author, or undo it (as in a thread) |
+| `M` | Mute or unmute the thread |
 | `u` | Subscribe or unsubscribe (a group you're only looking into says so at the top) |
 | `a`, `/`, `g`, `?` | As in groups |
 | `q` | Back to groups |
@@ -152,7 +155,7 @@ marks posts as they scroll into view).
 | `r`, `f` | Reply to the post at point |
 | `a` | New thread in this group |
 | `t` | Trust the author, or stop trusting them (asks) |
-| `x` | Don't trust the author, or undo it |
+| `x` | Don't trust the author, or undo it (asks if you trust them yourself) |
 | `m`, `M` | Mute or unmute the author, the thread |
 | `D` | Delete your own post (asks) |
 | `w`, `W` | Copy the post's id, the author's `npub` |
@@ -161,7 +164,18 @@ marks posts as they scroll into view).
 
 After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
 stays on the same post. When `trust` returns `namesakes`, the echo area
-warns that someone else you trust uses the same name.
+warns that someone else you trust uses the same name. `M` works
+anywhere in the thread, not only on a post. A change to your trust
+list goes to your relays at the next sync.
+
+Decided 2026-12-18: `t` doesn't start a sync, unlike subscribing (and
+unlike the GUI, which syncs at once and offers Undo). The echo area
+says the list goes out with the next sync (`g`). This keeps to
+decision 3 (background syncs only at startup and after posting), keeps
+the namesake warning in the echo area rather than replacing it with
+the sync's messages, and lets a mistaken trust be undone before your
+relays see it. The cost: "✓ via" marks for the people someone new
+trusts appear only after the next sync.
 
 ### Compose
 

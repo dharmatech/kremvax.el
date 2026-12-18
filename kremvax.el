@@ -273,6 +273,8 @@ with the error if it failed."
          "Kremvax has no identity here yet: M-x kremvax offers to make one")
         ("no_relays"
          "You have no relays: add one with `kremvax relay add URL' in a terminal")
+        ("sync_first"
+         "Kremvax must fetch your profile and trust list from your relays before it changes them: sync first")
         ("unreached"
          (concat "No relay could be reached: "
                  (kremvax--relay-problems (alist-get 'relays data))))
@@ -521,13 +523,37 @@ with the same number."
           (forward-line -1))
         (point)))))
 
+(defun kremvax--saved-points ()
+  "The markers where windows that showed this buffer before keep its point.
+`quit-window' and `switch-to-buffer' put point back there when the
+buffer is shown in the window again: they keep it in the window's
+previous buffers and in its `quit-restore' parameter."
+  (let ((buffer (current-buffer))
+        (markers nil))
+    (dolist (frame (frame-list))
+      (dolist (window (window-list frame 'never))
+        (dolist (entry (append (window-prev-buffers window)
+                               (mapcar (lambda (name)
+                                         (nth 1 (window-parameter window name)))
+                                       '(quit-restore quit-restore-prev))))
+          (let ((marker (and (proper-list-p entry) (nth 2 entry))))
+            (when (and (eq (car-safe entry) buffer)
+                       (markerp marker)
+                       (eq (marker-buffer marker) buffer))
+              (push marker markers))))))
+    markers))
+
 (defun kremvax--redraw (property insert)
   "Erase this buffer and call INSERT to fill it again, keeping the place.
-Point, in the buffer and in each window showing it, goes back to the
-line whose PROPERTY has the value it had, or else to the same line."
+Point, in the buffer, in each window showing it, and where each window
+that showed it before will put it back, goes back to the line whose
+PROPERTY has the value it had, or else to the same line."
   (let* ((windows (get-buffer-window-list nil nil t))
+         (markers (kremvax--saved-points))
          (places (mapcar (lambda (position) (kremvax--place-at property position))
-                         (cons (point) (mapcar #'window-point windows))))
+                         (append (list (point))
+                                 (mapcar #'window-point windows)
+                                 (mapcar #'marker-position markers))))
          (inhibit-read-only t))
     (erase-buffer)
     (funcall insert)
@@ -535,7 +561,10 @@ line whose PROPERTY has the value it had, or else to the same line."
     (goto-char (kremvax--find-place property (car places)))
     (seq-mapn (lambda (window place)
                 (set-window-point window (kremvax--find-place property place)))
-              windows (cdr places))))
+              windows (cdr places))
+    (seq-mapn (lambda (marker place)
+                (set-marker marker (kremvax--find-place property place)))
+              markers (nthcdr (1+ (length windows)) places))))
 
 (defun kremvax--next-line-where (property direction)
   "Go DIRECTION lines at a time to the next line where PROPERTY is set.
@@ -844,6 +873,10 @@ and `muted', the threads you muted.")
   "p" #'kremvax-threads-previous-unread
   "N" #'kremvax-threads-next
   "P" #'kremvax-threads-previous
+  "t" #'kremvax-trust-author
+  "x" #'kremvax-distrust-author
+  "m" #'kremvax-mute-author
+  "M" #'kremvax-mute-thread
   "u" #'kremvax-threads-toggle-subscription
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync
@@ -855,6 +888,11 @@ Each line is a thread: its subject, the person who started it with
 their trust marks, its replies, and how long ago its last post was.
 A dot marks threads with posts you haven't read.  Threads started by
 people you don't know, and threads you muted, are folded at the end.
+
+\\<kremvax-threads-mode-map>The keys for trust and mutes act on the thread on this line and the
+person who started it: \\[kremvax-trust-author] trusts them, \\[kremvax-distrust-author] marks them as someone you
+don't trust, \\[kremvax-mute-author] mutes them, and \\[kremvax-mute-thread] mutes the thread.  Pressed again,
+each undoes what it did.  Every Kremvax buffer redraws after each.
 
 \\{kremvax-threads-mode-map}"
   :interactive nil
@@ -1073,8 +1111,9 @@ are remembered here, and stay new when the thread is drawn again.")
 
 (defvar-local kremvax--expanded nil
   "The folded lines of this thread that are open.
-Each is a post id: the first post of a run of hidden posts, or a
-muted post.")
+Each is (run . ID) for a run of hidden posts whose first post is ID,
+or (muted . ID) for the post ID of someone you muted.  The two are
+kept apart, since the first post of a run can become a muted post.")
 
 (defvar-local kremvax--all nil
   "Whether this thread shows every post, whatever the reading mode.")
@@ -1092,6 +1131,10 @@ muted post.")
   "P" #'kremvax-thread-previous-post
   "^" #'kremvax-thread-parent
   "A" #'kremvax-thread-toggle-all
+  "t" #'kremvax-trust-author
+  "x" #'kremvax-distrust-author
+  "m" #'kremvax-mute-author
+  "M" #'kremvax-mute-thread
   "w" #'kremvax-thread-copy-id
   "W" #'kremvax-thread-copy-npub
   "/" #'kremvax-reading-mode
@@ -1103,6 +1146,12 @@ muted post.")
 Posts that were unread when the thread opened say new.  A run of
 posts by people you don't know may be folded into one line, and a
 muted person's post is one line too: \\<kremvax-thread-mode-map>\\[kremvax-thread-toggle] shows them.
+
+The keys for trust and mutes act on the post at point and its author:
+\\[kremvax-trust-author] trusts them, \\[kremvax-distrust-author] marks them as someone you don't trust, \\[kremvax-mute-author] mutes
+them, and \\[kremvax-mute-thread] mutes the whole thread.  Pressed again, each undoes what it
+did.  Every Kremvax buffer redraws after each, and point stays on the
+post.
 
 \\{kremvax-thread-mode-map}"
   :interactive nil
@@ -1223,7 +1272,7 @@ TOGGLE, if non-nil, is the note for a muted post that can fold again."
     (add-text-properties start (point)
                          (list 'kremvax-post-start id
                                'kremvax-new-start new
-                               'kremvax-toggle (and toggle id)
+                               'kremvax-toggle (and toggle (cons 'muted id))
                                'line-prefix (kremvax--indent depth)
                                'wrap-prefix (kremvax--indent depth)))
     (let ((body-start (point)))
@@ -1260,15 +1309,15 @@ CHANGED holds the subjects of the posts that change the subject."
         (cond
          ((not (alist-get 'muted post))
           (kremvax--insert-post post changed))
-         ((member id kremvax--expanded)
+         ((member (cons 'muted id) kremvax--expanded)
           (kremvax--insert-post post changed
                                 (propertize " · muted: RET hides it" 'face 'kremvax-muted)))
          (t
           (kremvax--insert-folded
            (concat (kremvax--person-name (alist-get 'author post)) " · muted: RET shows it")
-           id depth id)))))
+           (cons 'muted id) depth id)))))
      (run
-      (let* ((key (alist-get 'id (aref posts (aref run 0))))
+      (let* ((key (cons 'run (alist-get 'id (aref posts (aref run 0)))))
              (open (member key kremvax--expanded))
              (many (> (length run) 1)))
         (kremvax--insert-folded
@@ -1505,6 +1554,273 @@ open that group's first thread with unread posts."
   (if (< (window-end nil t) (point-max))
       (scroll-up-command)
     (kremvax-thread-next-unread-thread)))
+
+;;;; Trust and mute
+
+(defun kremvax--trusted-directly-p (person)
+  "Whether you trust PERSON yourself, rather than only through others."
+  (and (alist-get 'trusted person) (seq-empty-p (alist-get 'via person))))
+
+(defun kremvax--trust-path (person)
+  "The people you trust PERSON through, as \"bob → carol\", or nil."
+  (let ((via (alist-get 'via person)))
+    (and (alist-get 'trusted person)
+         (not (seq-empty-p via))
+         (mapconcat #'kremvax--person-name via " → "))))
+
+(defun kremvax--who (person)
+  "PERSON's name and short npub, or the short npub if that is their name."
+  (let ((name (kremvax--person-name person))
+        (key (kremvax--short-npub (or (alist-get 'npub person) ""))))
+    (if (equal name key) key (format "%s (%s)" name key))))
+
+(defun kremvax--muted-author-p (person)
+  "Whether you muted PERSON, from what `kremvax muted' prints."
+  (let ((pubkey (alist-get 'pubkey person)))
+    (and (seq-find (lambda (entry)
+                     (equal (alist-get 'pubkey (alist-get 'author entry)) pubkey))
+                   (alist-get 'authors (kremvax--run "muted")))
+         t)))
+
+(defun kremvax--target (&optional thread)
+  "What the keys for trust and mutes act on here, as a plist.
+In a thread it is the post at point; in a thread list, the first post
+of the thread on this line.  The plist holds :post, the post's id,
+which `kremvax' takes as naming its author; :author, the author, as
+`kremvax --json' prints a person; :author-muted, whether you muted
+them, or `ask' when only `kremvax muted' can say; :thread, the id of
+the thread; :subject, its subject; and :thread-muted, whether you
+muted the thread itself.  With THREAD, only the thread is needed, so
+in a thread, point need not be on a post."
+  (cond
+   ((derived-mode-p 'kremvax-thread-mode)
+    (let ((post (or (kremvax--post-at-point)
+                    (and thread '((id) (author)))
+                    (user-error "No post here"))))
+      (list :post (alist-get 'id post)
+            :author (alist-get 'author post)
+            :author-muted (and (alist-get 'muted post) t)
+            :thread kremvax--thread-id
+            :subject (alist-get 'subject kremvax--show)
+            :thread-muted (equal (alist-get 'muted kremvax--show) "thread"))))
+   ((derived-mode-p 'kremvax-threads-mode)
+    (let* ((id (or (get-text-property (line-beginning-position) 'kremvax-thread)
+                   (user-error "No thread on this line")))
+           (thread (seq-find (lambda (thread) (equal (alist-get 'id thread) id))
+                             (alist-get 'threads kremvax--threads)))
+           (muted (alist-get 'muted thread)))
+      ;; A muted thread is reported before a muted author, so when
+      ;; the thread is muted, its author may be muted too.
+      (list :post id
+            :author (alist-get 'author thread)
+            :author-muted (pcase muted ("author" t) ("thread" 'ask))
+            :thread id
+            :subject (alist-get 'subject thread)
+            :thread-muted (equal muted "thread"))))
+   (t (user-error "Not in a Kremvax thread or thread list"))))
+
+(defun kremvax--change (&rest args)
+  "Run `kremvax ARGS', a change to trust or mutes, then redraw.
+Return what it printed.  When Kremvax must sync before it can make
+the change, offer to sync, and return nil."
+  (let ((result
+         (condition-case err
+             (apply #'kremvax--run args)
+           (kremvax-error
+            (unless (and (equal (kremvax--error-kind err) "sync_first")
+                         (y-or-n-p "Kremvax must fetch your trust list from your relays before it changes it.  Sync now? "))
+              (user-error "%s" (kremvax--describe-error err)))
+            (kremvax-sync "Syncing; try again when it ends")
+            nil))))
+    (when result
+      (kremvax--refresh-all))
+    result))
+
+(defun kremvax--sync-key ()
+  "The key for `kremvax-sync' here, for messages."
+  (substitute-command-keys "\\[kremvax-sync]"))
+
+(defun kremvax--namesake-warning (person namesakes)
+  "A warning that you also trust NAMESAKES, who have PERSON's name.
+Return nil if NAMESAKES is empty."
+  (unless (seq-empty-p namesakes)
+    (concat (propertize "Careful:" 'face 'kremvax-namesake)
+            (format " you also trust %s called %s (%s).  "
+                    (if (= (length namesakes) 1)
+                        "someone else"
+                      (format "%d other people" (length namesakes)))
+                    (kremvax--person-name person)
+                    (mapconcat (lambda (other)
+                                 (let ((path (kremvax--trust-path other)))
+                                   (concat (kremvax--short-npub (alist-get 'npub other))
+                                           (if path (concat ", trusted through " path) ""))))
+                               namesakes "; "))
+            (format "Anyone can copy a name: if %s isn't the key they gave you, %s undoes it"
+                    (kremvax--short-npub (alist-get 'npub person))
+                    (substitute-command-keys "\\[kremvax-trust-author]")))))
+
+(defun kremvax--trust (target)
+  "Trust the author of TARGET, from `kremvax--target', and say so."
+  (let* ((before (plist-get target :author))
+         (result (kremvax--change "trust" (plist-get target :post))))
+    (when result
+      (let* ((person (alist-get 'person result))
+             (warning (kremvax--namesake-warning person (alist-get 'namesakes result)))
+             (path (kremvax--trust-path before)))
+        (message
+         "%s"
+         (if (not (alist-get 'changed result))
+             (format "You already trust %s" (kremvax--person-name person))
+           (concat "You trust "
+                   (if warning (kremvax--who person) (kremvax--person-name person))
+                   (cond (path (format " yourself now, not only through %s" path))
+                         ((alist-get 'distrusted before)
+                          ", and no longer mark them as someone you don't trust")
+                         (t ""))
+                   "; your trust list goes out with the next sync (" (kremvax--sync-key) ")"
+                   (if (eq (plist-get target :author-muted) t)
+                       ".  You muted them, so their posts stay hidden"
+                     "")
+                   (if warning (concat "\n" warning) ""))))))))
+
+(defun kremvax--untrust (target)
+  "Stop trusting the author of TARGET, from `kremvax--target', and say so."
+  (let ((result (kremvax--change "untrust" (plist-get target :post))))
+    (when result
+      (let* ((person (alist-get 'person result))
+             (name (kremvax--person-name person))
+             (path (kremvax--trust-path person)))
+        (message
+         "%s"
+         (cond ((not (alist-get 'changed result))
+                (format "You didn't trust %s yourself, so nothing changed" name))
+               (t (concat (format "You no longer trust %s" name)
+                          (if path (format " yourself, but still through %s" path) "")
+                          "; your trust list changes at the next sync ("
+                          (kremvax--sync-key) ")"))))))))
+
+(defun kremvax-trust-author ()
+  "Trust the author of the post at point, or stop trusting them.
+In a thread list, that is the person who started the thread on this
+line.  Someone you trust only through others becomes someone you trust
+yourself.  If you already trust them yourself, ask, then stop.
+Your trust list is public: the change goes to your relays at the next
+sync.  If you also trust someone else by the same name, say so, since
+anyone can copy a name."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+  (let ((target (kremvax--target)))
+    (if (not (kremvax--trusted-directly-p (plist-get target :author)))
+        (kremvax--trust target)
+      (when (y-or-n-p (format "Stop trusting %s? "
+                              (kremvax--who (plist-get target :author))))
+        (kremvax--untrust target)))))
+
+(defun kremvax-distrust-author ()
+  "Mark the author of the post at point as someone you don't trust, or undo it.
+In a thread list, that is the person who started the thread on this
+line.  Nobody's trust counts for someone you don't trust, and neither
+does their own trust list.  This is kept on this machine, but if you
+trusted them yourself, it asks first, and takes them off your trust
+list, which changes on your relays at the next sync."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+  (let* ((target (kremvax--target))
+         (author (plist-get target :author))
+         (direct (kremvax--trusted-directly-p author)))
+    (cond
+     ((alist-get 'distrusted author)
+      (let ((result (kremvax--change "undistrust" (plist-get target :post))))
+        (when result
+          (let* ((person (alist-get 'person result))
+                 (name (kremvax--person-name person))
+                 (path (kremvax--trust-path person)))
+            (message "%s"
+                     (cond ((not (alist-get 'changed result))
+                            (format "You didn't mark %s as someone you don't trust, so nothing changed"
+                                    name))
+                           (path (format "You no longer mark %s as someone you don't trust, and trust them through %s again"
+                                         name path))
+                           (t (format "You no longer mark %s as someone you don't trust"
+                                      name))))))))
+     ((or (not direct)
+          (y-or-n-p (format "You trust %s: stop, and mark them as someone you don't trust? "
+                            (kremvax--who author))))
+      (let ((result (kremvax--change "distrust" (plist-get target :post))))
+        (when result
+          (let ((name (kremvax--person-name (alist-get 'person result))))
+            (message "%s"
+                     (cond ((not (alist-get 'changed result))
+                            (format "You already don't trust %s" name))
+                           (direct
+                            (format "You don't trust %s, and they are off your trust list, which changes at the next sync (%s)"
+                                    name (kremvax--sync-key)))
+                           (t (format "You don't trust %s: nobody's trust counts for them.  Kept on this machine; nothing was published"
+                                      name)))))))))))
+
+(defun kremvax--fold-muted-posts (person)
+  "Fold again the posts of PERSON that RET showed in the thread buffer.
+They are muted posts that were shown before PERSON was unmuted, and
+should be folded now that PERSON is muted again."
+  (let ((buffer (get-buffer "*kremvax thread*"))
+        (pubkey (alist-get 'pubkey person)))
+    (when buffer
+      (with-current-buffer buffer
+        (setq kremvax--expanded
+              (seq-remove
+               (lambda (key)
+                 (and (eq (car key) 'muted)
+                      (seq-find (lambda (post)
+                                  (and (equal (alist-get 'id post) (cdr key))
+                                       (equal (alist-get 'pubkey (alist-get 'author post))
+                                              pubkey)))
+                                (alist-get 'posts kremvax--show))))
+               kremvax--expanded))))))
+
+(defun kremvax-mute-author ()
+  "Mute the author of the post at point, or unmute them.
+In a thread list, that is the person who started the thread on this
+line.  A muted person's posts are hidden here.  Mutes are kept on this
+machine: nothing is published."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+  (let* ((target (kremvax--target))
+         (author (plist-get target :author))
+         (muted (if (eq (plist-get target :author-muted) 'ask)
+                    (kremvax--with-errors (kremvax--muted-author-p author))
+                  (plist-get target :author-muted))))
+    (unless muted
+      (kremvax--fold-muted-posts author))
+    (let ((result (kremvax--change (if muted "unmute" "mute") "author"
+                                   (plist-get target :post))))
+      (when result
+        (let ((name (kremvax--person-name (alist-get 'author result))))
+          (message "%s"
+                   (pcase (list muted (and (alist-get 'changed result) t))
+                     ('(nil t) (format "Muted %s: their posts are hidden here; nothing was published"
+                                       name))
+                     ('(nil nil) (format "%s was already muted" name))
+                     ('(t t) (format "Unmuted %s" name))
+                     (_ (format "%s wasn't muted" name)))))))))
+
+(defun kremvax-mute-thread ()
+  "Mute the thread at point, or unmute it.
+A muted thread is folded away at the end of its group's thread list.
+Mutes are kept on this machine: nothing is published."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+  (let* ((target (kremvax--target t))
+         (muted (plist-get target :thread-muted))
+         (result (kremvax--change (if muted "unmute" "mute") "thread"
+                                  (plist-get target :thread))))
+    (when result
+      (let ((subject (format "\"%s\""
+                             (or (kremvax--clean-line
+                                  (or (alist-get 'subject (alist-get 'thread result))
+                                      (plist-get target :subject)))
+                                 ""))))
+        (message "%s"
+                 (pcase (list muted (and (alist-get 'changed result) t))
+                   ('(nil t) (format "Muted the thread %s; nothing was published" subject))
+                   ('(nil nil) (format "The thread %s was already muted" subject))
+                   ('(t t) (format "Unmuted the thread %s" subject))
+                   (_ (format "The thread %s wasn't muted" subject))))))))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here

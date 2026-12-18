@@ -956,5 +956,454 @@ MORE, a function, may set up more replies first."
     (should-not (get-buffer "*kremvax thread*"))
     (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))))
 
+;;;; Trust and mute
+;;
+;; The replies to trust and mute commands were recorded on other posts
+;; than the ones in show.json and threads.json, so the messages name
+;; the person in the reply, who may not be the author at point.
+
+(defconst kremvax-test--thread-id
+  "fcf5629e994c59a86357d9144b003bc403a72825549ea35defea9413e2f6dcbb"
+  "The id of the thread in show.json.")
+
+(defvar kremvax-test--questions nil
+  "The questions asked in the last `kremvax-test--asking', oldest first.")
+
+(defmacro kremvax-test--asking (answers &rest body)
+  "Run BODY, answering `y-or-n-p' questions with ANSWERS, t or nil, in turn.
+The questions go to `kremvax-test--questions'.  A question beyond
+ANSWERS is an error."
+  (declare (indent 1) (debug t))
+  `(let ((answers ,answers))
+     (setq kremvax-test--questions nil)
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (prompt)
+                  (setq kremvax-test--questions
+                        (append kremvax-test--questions (list prompt)))
+                  (when (> (length kremvax-test--questions) (length answers))
+                    (error "Unexpected question: %s" prompt))
+                  (nth (1- (length kremvax-test--questions)) answers))))
+       ,@body)))
+
+(defun kremvax-test--changed (name)
+  "The recorded reply NAME, with `changed' false: nothing changed."
+  (string-replace "\"changed\":true" "\"changed\":false" (kremvax-test--json name)))
+
+(defun kremvax-test--post-id ()
+  "The id of the post at point."
+  (get-text-property (point) 'kremvax-post))
+
+(ert-deftest kremvax-test-trust-keys ()
+  (dolist (map (list kremvax-threads-mode-map kremvax-thread-mode-map))
+    (should (eq (keymap-lookup map "t") #'kremvax-trust-author))
+    (should (eq (keymap-lookup map "x") #'kremvax-distrust-author))
+    (should (eq (keymap-lookup map "m") #'kremvax-mute-author))
+    (should (eq (keymap-lookup map "M") #'kremvax-mute-thread))))
+
+(ert-deftest kremvax-test-trust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust"))
+    (kremvax-test--find "npub16gnqaf")
+    (forward-line 1)
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You trust Kaz Ito; your trust list goes out with the next sync (g)")))
+    (should (equal (last (kremvax-test--calls) 2)
+                   (list "--json trust 9a7a486e61299c974497ed119b57d7412d3867d8ce063499b9462de67ef2d52a"
+                         (concat "--json show " kremvax-test--thread-id))))
+    ;; Redrawn, with point on the same post.
+    (should (looking-at-p "npub16gnqaf…9r57 · "))
+    (should (string-prefix-p "9a7a486e" (kremvax-test--post-id)))
+    (kremvax-test--reply "trust" (kremvax-test--changed "trust"))
+    (should (equal (kremvax-test--messages (kremvax-trust-author))
+                   '("You already trust Kaz Ito")))))
+
+(ert-deftest kremvax-test-trust-redraws-everything ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "threads" (kremvax-test--json "threads"))
+    (kremvax)
+    (kremvax-threads "comp.lang.lisp")
+    (kremvax-test--open-thread "show")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust"))
+    (kremvax-test--find "bestnews368")
+    (kremvax-trust-author)
+    (let ((calls (cdr (member "--json trust 89542550d8f3d281749a8eeb4ec360a479a5f600d868ed7d58d1d60060487fe1"
+                              (kremvax-test--calls)))))
+      (should (= (length calls) 3))
+      (should (member "--json groups" calls))
+      (should (member "--json threads comp.lang.lisp" calls))
+      (should (member (concat "--json show " kremvax-test--thread-id) calls)))))
+
+(ert-deftest kremvax-test-trust-through-others ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-new")
+    (should (looking-at-p "Gerry Sussman ✓ via Guy Steele"))
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-via"))
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You trust Mara Lindqvist yourself now, not only through Guy Steele; your trust list goes out with the next sync (g)")))
+    (should (member "--json trust d03c1b71f7077eda4bad83b661d7ed862bf4a1291a4cbc267368b5a03b42ea7f"
+                    (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-untrust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Guy Steele ✓")
+    (kremvax-test--asking (list nil)
+      (kremvax-trust-author))
+    (should (equal kremvax-test--questions
+                   '("Stop trusting Guy Steele (npub1cky0ha…u7gk)? ")))
+    (should (= (length (kremvax-test--calls)) 2))
+    (kremvax-test--reply "untrust" (kremvax-test--json "untrust"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You no longer trust Kaz Ito; your trust list changes at the next sync (g)")))
+    (should (member (concat "--json untrust " kremvax-test--thread-id) (kremvax-test--calls)))
+    (kremvax-test--reply "untrust" (kremvax-test--json "untrust-via"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You no longer trust Mara Lindqvist yourself, but still through Guy Steele; your trust list changes at the next sync (g)")))
+    (kremvax-test--reply "untrust" (kremvax-test--changed "untrust"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You didn't trust Kaz Ito yourself, so nothing changed")))))
+
+(ert-deftest kremvax-test-trust-namesake ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Guy Steele !")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-namesake"))
+    (let ((messages (kremvax-test--messages (kremvax-trust-author))))
+      (should (equal messages
+                     (list (concat "You trust Guy Steele (npub1f99hdq…24q8); your trust list goes out with the next sync (g)\n"
+                                   "Careful: you also trust someone else called Guy Steele (npub1cky0ha…u7gk).  "
+                                   "Anyone can copy a name: if npub1f99hdq…24q8 isn't the key they gave you, t undoes it"))))
+      (should (eq (get-text-property (1+ (string-search "Careful" (car messages)))
+                                     'face (car messages))
+                  'kremvax-namesake)))
+    (should (member "--json trust 84a9250039b1eab071d958f05b4c1547d64dd650e392c9eeb6bd9489c810f1d8"
+                    (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-namesake-warning ()
+  (let ((person '((npub . "npub1f99hdq58hn74huaxa6kzp2a4sfx4ttrz7j8as6g2uulthaza6ptsaf24q8")
+                  (name . "Guy Steele")))
+        (others (vector
+                 '((npub . "npub1cky0haf6t7dlxe2uljmp4ale0p5tdlzvrw2rtswntte70r4j3essmpu7gk")
+                   (name . "Guy Steele") (trusted . t) (via . []))
+                 '((npub . "npub1plqcx9jy0f5qrlujgxtgjcrynjvr6r2fma8f9g3fs9svtte0t6ss6tsetv")
+                   (name . "Guy Steele") (trusted . t)
+                   (via . [((name . "Mara Lindqvist")) ((name . "Kaz Ito"))])))))
+    (with-temp-buffer
+      (kremvax-thread-mode)
+      (should-not (kremvax--namesake-warning person []))
+      (should (string-prefix-p
+               (concat "Careful: you also trust 2 other people called Guy Steele "
+                       "(npub1cky0ha…u7gk; npub1plqcx9…setv, trusted through Mara Lindqvist → Kaz Ito).  ")
+               (kremvax--namesake-warning person others))))))
+
+(ert-deftest kremvax-test-trust-errors ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "alice")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-self") 1)
+    (let ((err (should-error (kremvax-trust-author) :type 'user-error)))
+      (should (equal (cadr err) "kremvax: you can't trust yourself")))
+    ;; On the subject: no post, though M can still mute the thread.
+    (goto-char (point-min))
+    (dolist (command (list #'kremvax-trust-author #'kremvax-distrust-author
+                           #'kremvax-mute-author))
+      (let ((err (should-error (funcall command) :type 'user-error)))
+        (should (equal (cadr err) "No post here"))))
+    (should (= (length (kremvax-test--calls)) 3))
+    (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+    (kremvax-mute-thread)
+    (should (member (concat "--json mute thread " kremvax-test--thread-id)
+                    (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-trust-sync-first ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "bestnews368")
+    (kremvax-test--reply "trust" (kremvax-test--json "sync-first") 1)
+    (let ((err (should-error (kremvax-test--asking (list nil) (kremvax-trust-author))
+                             :type 'user-error)))
+      (should (equal (cadr err)
+                     "Kremvax must fetch your profile and trust list from your relays before it changes them: sync first")))
+    (should (equal kremvax-test--questions
+                   '("Kremvax must fetch your trust list from your relays before it changes it.  Sync now? ")))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages
+                       (kremvax-trust-author)
+                       (kremvax-test--wait-for-sync)))
+                   '("Syncing; try again when it ends" "Synced: 5 new")))
+    (should (equal (seq-remove (lambda (call) (string-prefix-p "--json show" call))
+                               (kremvax-test--calls))
+                   '("--json version"
+                     "--json trust 89542550d8f3d281749a8eeb4ec360a479a5f600d868ed7d58d1d60060487fe1"
+                     "--json trust 89542550d8f3d281749a8eeb4ec360a479a5f600d868ed7d58d1d60060487fe1"
+                     "--json sync")))))
+
+(ert-deftest kremvax-test-distrust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "bestnews368")
+    (kremvax-test--reply "distrust" (kremvax-test--json "distrust"))
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-distrust-author)))
+                   '("You don't trust Kaz Ito: nobody's trust counts for them.  Kept on this machine; nothing was published")))
+    (should (member "--json distrust 89542550d8f3d281749a8eeb4ec360a479a5f600d868ed7d58d1d60060487fe1"
+                    (kremvax-test--calls)))
+    (kremvax-test--reply "distrust" (kremvax-test--changed "distrust"))
+    (should (equal (kremvax-test--messages (kremvax-distrust-author))
+                   '("You already don't trust Kaz Ito")))))
+
+(ert-deftest kremvax-test-distrust-trusted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Guy Steele ✓")
+    (kremvax-test--asking (list nil)
+      (kremvax-distrust-author))
+    (should (equal kremvax-test--questions
+                   '("You trust Guy Steele (npub1cky0ha…u7gk): stop, and mark them as someone you don't trust? ")))
+    (should (= (length (kremvax-test--calls)) 2))
+    (kremvax-test--reply "distrust" (kremvax-test--json "distrust"))
+    (should (equal (kremvax-test--asking (list t)
+                     (kremvax-test--messages (kremvax-distrust-author)))
+                   '("You don't trust Kaz Ito, and they are off your trust list, which changes at the next sync (g)")))
+    (should (member (concat "--json distrust " kremvax-test--thread-id) (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-undistrust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply
+     "show" (string-replace "\"distrusted\":false,\"shares_trusted_name\":true"
+                            "\"distrusted\":true,\"shares_trusted_name\":true"
+                            (kremvax-test--json "show")))
+    (kremvax-thread-show "fcf5629e")
+    (set-buffer "*kremvax thread*")
+    (kremvax-test--find "Guy Steele ✗ !")
+    (kremvax-test--reply "undistrust" (kremvax-test--json "undistrust-via"))
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-distrust-author)))
+                   '("You no longer mark Mara Lindqvist as someone you don't trust, and trust them through Guy Steele again")))
+    (should (member "--json undistrust 84a9250039b1eab071d958f05b4c1547d64dd650e392c9eeb6bd9489c810f1d8"
+                    (kremvax-test--calls)))
+    (kremvax-test--reply "undistrust" (kremvax-test--json "undistrust"))
+    (should (equal (kremvax-test--messages (kremvax-distrust-author))
+                   '("You no longer mark Kaz Ito as someone you don't trust")))
+    (kremvax-test--reply "undistrust" (kremvax-test--changed "undistrust"))
+    (should (equal (kremvax-test--messages (kremvax-distrust-author))
+                   '("You didn't mark Kaz Ito as someone you don't trust, so nothing changed")))))
+
+(ert-deftest kremvax-test-trust-distrusted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply
+     "show" (string-replace "\"distrusted\":false,\"shares_trusted_name\":true"
+                            "\"distrusted\":true,\"shares_trusted_name\":true"
+                            (kremvax-test--json "show")))
+    (kremvax-thread-show "fcf5629e")
+    (set-buffer "*kremvax thread*")
+    (kremvax-test--find "Guy Steele ✗ !")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust"))
+    (should (equal (kremvax-test--messages (kremvax-trust-author))
+                   '("You trust Kaz Ito, and no longer mark them as someone you don't trust; your trust list goes out with the next sync (g)")))))
+
+(ert-deftest kremvax-test-mute-author ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Kaz Ito · muted")
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-author"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Unmuted Kaz Ito")))
+    (should (equal (last (kremvax-test--calls) 2)
+                   (list "--json unmute author a7f16cd67b71d780594e9956f3873978548906204bd0af2c97b58ea37dba4d78"
+                         (concat "--json show " kremvax-test--thread-id))))
+    (should (looking-at-p "Kaz Ito · muted"))
+    (kremvax-test--reply "unmute-author" (kremvax-test--changed "unmute-author"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Kaz Ito wasn't muted")))
+    (kremvax-test--find "npub16gnqaf")
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-author"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Muted Kaz Ito: their posts are hidden here; nothing was published")))
+    (should (member "--json mute author 9a7a486e61299c974497ed119b57d7412d3867d8ce063499b9462de67ef2d52a"
+                    (kremvax-test--calls)))
+    (kremvax-test--reply "mute-author" (kremvax-test--changed "mute-author"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Kaz Ito was already muted")))))
+
+(ert-deftest kremvax-test-mute-folds-again ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Kaz Ito · muted")
+    (kremvax-thread-toggle)
+    (should (looking-at-p "Kaz Ito · .* · muted: RET hides it$"))
+    (kremvax-test--reply "show" (string-replace "\"muted\":true" "\"muted\":false"
+                                                (kremvax-test--json "show")))
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-author"))
+    (kremvax-mute-author)
+    (should (looking-at-p "Kaz Ito · [-0-9: ]+$"))
+    ;; Muted again, the post folds, though RET had shown it before.
+    (kremvax-test--reply "show" (kremvax-test--json "show"))
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-author"))
+    (kremvax-mute-author)
+    (should (looking-at-p "Kaz Ito · muted: RET shows it$"))))
+
+(ert-deftest kremvax-test-thread-fold-keys ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-collapse")
+    (kremvax-test--find "(2 posts")
+    (kremvax-thread-toggle)
+    (should (equal kremvax--expanded
+                   '((run . "9a7a486e61299c974497ed119b57d7412d3867d8ce063499b9462de67ef2d52a"))))
+    ;; A run that starts with a post, and that post once muted, are
+    ;; two folded lines with keys of their own.
+    (setq kremvax--expanded
+          '((run . "a7f16cd67b71d780594e9956f3873978548906204bd0af2c97b58ea37dba4d78")))
+    (kremvax--thread-render)
+    (kremvax-test--find "Kaz Ito")
+    (should (looking-at-p "Kaz Ito · muted: RET shows it$"))
+    (should (equal (get-text-property (point) 'kremvax-toggle)
+                   '(muted . "a7f16cd67b71d780594e9956f3873978548906204bd0af2c97b58ea37dba4d78")))))
+
+(ert-deftest kremvax-test-redraw-keeps-point-for-later ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (kremvax-threads-next)
+    (should (equal (kremvax-test--thread-at-point) "Explaining the condition system to a Ja…"))
+    (kremvax-test--reply "show" (kremvax-test--json "show"))
+    (kremvax-threads-open)
+    (with-current-buffer "*kremvax thread*"
+      (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+      (kremvax-mute-thread)
+      (kremvax-thread-quit))
+    ;; The thread list was drawn again while the thread hid it, and
+    ;; the window shows it again with point where it was.
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    (with-current-buffer "*kremvax: comp.lang.lisp*"
+      (goto-char (window-point))
+      (should (equal (kremvax-test--thread-at-point)
+                     "Explaining the condition system to a Ja…")))))
+
+(ert-deftest kremvax-test-trust-muted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "Kaz Ito · muted")
+    (kremvax-test--reply "trust" (kremvax-test--json "trust"))
+    (should (equal (kremvax-test--messages (kremvax-trust-author))
+                   '("You trust Kaz Ito; your trust list goes out with the next sync (g).  You muted them, so their posts stay hidden")))))
+
+(ert-deftest kremvax-test-mute-thread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (kremvax-test--find "bestnews368")
+    (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("Muted the thread \"LOOP or ITERATE?\"; nothing was published")))
+    (should (equal (last (kremvax-test--calls) 2)
+                   (list (concat "--json mute thread " kremvax-test--thread-id)
+                         (concat "--json show " kremvax-test--thread-id))))
+    (should (looking-at-p "bestnews368"))
+    (kremvax-test--reply "mute-thread" (kremvax-test--changed "mute-thread"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("The thread \"LOOP or ITERATE?\" was already muted")))))
+
+(ert-deftest kremvax-test-unmute-thread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "show" (string-replace "\"muted\":null,\"posts\""
+                                                "\"muted\":\"thread\",\"posts\""
+                                                (kremvax-test--json "show")))
+    (kremvax-thread-show "fcf5629e")
+    (set-buffer "*kremvax thread*")
+    (should (string-suffix-p " · you muted this thread" (kremvax--thread-header)))
+    (kremvax-test--reply "unmute-thread" (kremvax-test--json "unmute-thread"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("Unmuted the thread \"LOOP or ITERATE?\"")))
+    (should (member (concat "--json unmute thread " kremvax-test--thread-id)
+                    (kremvax-test--calls)))
+    (kremvax-test--reply "unmute-thread" (kremvax-test--changed "unmute-thread"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("The thread \"LOOP or ITERATE?\" wasn't muted")))))
+
+(ert-deftest kremvax-test-threads-trust ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (should (equal (kremvax-test--thread-at-point) "Macros vs. functions for DSLs"))
+    (kremvax-test--reply "trust" (kremvax-test--json "trust-via"))
+    (should (equal (kremvax-test--asking nil
+                     (kremvax-test--messages (kremvax-trust-author)))
+                   '("You trust Mara Lindqvist yourself now, not only through Guy Steele; your trust list goes out with the next sync (g)")))
+    (should (equal (cddr (kremvax-test--calls))
+                   '("--json trust ba239d493ed2b3dc8ca355583ceda007f1b8c3ac39732affc4eab813ab5951d6"
+                     "--json threads comp.lang.lisp")))
+    (should (equal (kremvax-test--thread-at-point) "Macros vs. functions for DSLs"))
+    (kremvax-threads-next)
+    (should (equal (kremvax-test--thread-at-point) "Explaining the condition system to a Ja…"))
+    (kremvax-test--asking (list nil)
+      (kremvax-trust-author))
+    (should (equal kremvax-test--questions
+                   '("Stop trusting Guy Steele (npub1cky0ha…u7gk)? ")))
+    (goto-char (point-min))
+    (let ((err (should-error (kremvax-trust-author) :type 'user-error)))
+      (should (equal (cadr err) "No thread on this line")))
+    (search-forward "── 5 threads")
+    (should-error (kremvax-mute-thread) :type 'user-error)))
+
+(ert-deftest kremvax-test-threads-mute ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (search-forward "── 1 thread you muted")
+    (kremvax-threads-open)
+    (kremvax-threads-next)
+    (should (equal (kremvax-test--thread-at-point) "LOOP or ITERATE?"))
+    (kremvax-test--reply "unmute-thread" (kremvax-test--json "unmute-thread"))
+    (should (equal (kremvax-test--messages (kremvax-mute-thread))
+                   '("Unmuted the thread \"LOOP or ITERATE?\"")))
+    (should (equal (last (kremvax-test--calls) 2)
+                   '("--json unmute thread 6bfdd52fa9cb8f8c2777e4a072723cf28b21157b4e0c864ba67a205e880e3773"
+                     "--json threads comp.lang.lisp")))
+    ;; The thread is muted, so only `kremvax muted' says whether its
+    ;; author is muted too.
+    (kremvax-test--reply "muted" (kremvax-test--json "muted"))
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-author"))
+    (kremvax-mute-author)
+    (should (equal (last (kremvax-test--calls) 3)
+                   '("--json muted"
+                     "--json mute author 6bfdd52fa9cb8f8c2777e4a072723cf28b21157b4e0c864ba67a205e880e3773"
+                     "--json threads comp.lang.lisp")))
+    (kremvax-test--reply "muted" (string-replace
+                                  "c69a356f63bddbf6b789f3167e962c21655ae7bae1ebff4c43554eb62e37285f"
+                                  "4e57d0cb5da760c1ffa234eba474e7baa388e53a4a755589f175f6ae8a2fc76d"
+                                  (kremvax-test--json "muted")))
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-author"))
+    (kremvax-mute-author)
+    (should (equal (last (kremvax-test--calls) 3)
+                   '("--json muted"
+                     "--json unmute author 6bfdd52fa9cb8f8c2777e4a072723cf28b21157b4e0c864ba67a205e880e3773"
+                     "--json threads comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-muted-author ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads (string-replace "\"muted\":null" "\"muted\":\"author\""
+                                                (kremvax-test--threads-json t 1)))
+    (search-forward "── 1 thread you muted")
+    (kremvax-threads-open)
+    (kremvax-threads-next)
+    (should (string-suffix-p "(you muted its author)"
+                             (buffer-substring (line-beginning-position) (line-end-position))))
+    (kremvax-test--reply "unmute-author" (kremvax-test--json "unmute-author"))
+    (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+    (kremvax-mute-author)
+    (kremvax-mute-thread)
+    (should (equal (seq-remove (lambda (call) (string-prefix-p "--json threads" call))
+                               (cddr (kremvax-test--calls)))
+                   (list (concat "--json unmute author " (make-string 63 ?0) "1")
+                         (concat "--json mute thread " (make-string 63 ?0) "1"))))))
+
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

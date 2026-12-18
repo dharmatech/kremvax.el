@@ -6,9 +6,9 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Early alpha.** Three of the eight phases of the first version are
-done: the groups you follow, a group's threads, and reading a thread.
-Trusting and muting from Emacs, writing, Browse and People come next.
+**Early alpha.** Four of the eight phases of the first version are
+done: the groups you follow, a group's threads, reading a thread, and
+trusting and muting from Emacs. Writing, Browse and People come next.
 See [the design](docs/design.md).
 
 kremvax.el is a thin front end. It runs the `kremvax` command with
@@ -30,6 +30,11 @@ Kremvax, in Rust.
   reading mode. Runs of posts by people you don't know fold into one
   line, a muted person's post keeps its place as one line, and the
   posts you hadn't read say `new`. Replies wrap under their own post.
+- **Trust and mute** on the post at point, or the thread on the line:
+  `t` to trust its author, `x` to mark them as someone you don't
+  trust, `m` to mute them, and `M` to mute the thread. Pressed again,
+  each undoes it. If you trust someone with the name of a person you
+  already trust, you are warned.
 - **Gnus's keys:** `n` and `p` to what is unread, `^` to a post's
   parent, and `SPC` to read on through every thread with unread posts,
   then on to the next group.
@@ -89,8 +94,8 @@ does for the command.
 
 This client is a demonstration, and an invitation to the Emacs
 community. Kremvax's main client is its graphical one; this one aims
-near it for its first version, then won't be kept in step. Forks are
-welcome, and so are other Emacs clients: one with Nostr in Elisp, or a
+near it for its first version. Forks are welcome,
+and so are other Emacs clients: one with Nostr in Elisp, or a
 Gnus backend (`nnkremvax`). The `--json` output it relies on is
 described in Kremvax's
 [docs/json-output.md](https://github.com/dharmatech/kremvax/blob/main/docs/json-output.md),
