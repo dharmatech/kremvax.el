@@ -6,11 +6,11 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha4 is the whole of the first version:
+**Alpha.** Version 0.1.0-alpha5 is the whole of the first version:
 the groups you follow, a group's threads, reading a thread, trusting
-and muting, writing, Browse, and People. It also says where your secret
-key is. Kremvax itself is alpha too, so expect changes. See
-[the design](docs/design.md).
+and muting, writing, Browse, and People. It also says who you are,
+where your secret key is, and which Kremvax it runs. Kremvax itself is
+alpha too, so expect changes. See [the design](docs/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -55,9 +55,11 @@ Kremvax, in Rust.
   last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
   a group without subscribing, and `u` subscribes. The first time, it
   scans your relays in the background, and `S` scans again.
-- **People,** with `T`: the people you trust, the people you trust
-  through them and through whom, the people you don't trust, and the
-  people and threads you muted. On each line, `t`, `x`, `m` and `M`
+- **People,** with `T`: you at the top (your name and npub, with `W`
+  to copy it, where your secret key and config are, your relays, and
+  which Kremvax and kremvax.el are running), then the people you trust,
+  the people you trust through them and through whom, the people you
+  don't trust, and the people and threads you muted. On each line, `t`, `x`, `m` and `M`
   undo what put it there, as they act on a post. `T` there trusts
   someone by the `npub` they gave you, or by name; a name two people
   use asks which key you were given. `+` and `-` change how far your
@@ -85,7 +87,8 @@ in its header line.
   ```
 
   That puts `kremvax` in `~/.cargo/bin`. If Emacs can't find it there,
-  set `kremvax-program` to its full path.
+  set `kremvax-program` to its full path. `M-x kremvax-version` says
+  which `kremvax` kremvax.el found, and its version.
 
 ## Installing
 
@@ -148,9 +151,10 @@ secret half in a file named `secret.key`, which only you can read:
 - With `kremvax-home` or `KREMVAX_HOME` set: `data/secret.key` in that
   folder
 
-`M-x kremvax-whoami` says who you are and where yours is, and right
-after kremvax.el makes your identity, the groups buffer says so too.
-Both need Kremvax 0.1.0-alpha.9 or later to know where the file is.
+The You section at the top of People (`T`) says where yours is, and
+so does `M-x kremvax-whoami`, in one line. Right after kremvax.el makes
+your identity, the groups buffer says so too. All three need Kremvax
+0.1.0-alpha.9 or later to know where the file is.
 
 The file holds your `nsec1…` key on one line, the form other Nostr
 clients take, so you can use the same identity there. Whoever has it

@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha4
+;; Version: 0.1.0-alpha5
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -35,7 +35,9 @@
 ;; all decided by `kremvax', and only drawn here.
 ;;
 ;; It needs Kremvax 0.1.0-alpha.8 or later.  Start with M-x kremvax.
-;; M-x kremvax-whoami says who you are, and where your secret key is.
+;; M-x kremvax-whoami says who you are, and where your secret key is;
+;; People (T) has the rest.  M-x kremvax-version says which versions of
+;; kremvax.el and Kremvax are running.
 
 ;;; Code:
 
@@ -119,6 +121,10 @@ next sync."
 
 (defconst kremvax-minimum-version "0.1.0-alpha.8"
   "The first Kremvax release this package works with.")
+
+(defconst kremvax-version (package-get-version)
+  "The version of kremvax.el, read from its Version: line.
+\\[kremvax-version] shows it, with the version of Kremvax it runs.")
 
 ;;;; Text from other people
 
@@ -318,6 +324,9 @@ with the error if it failed."
 (defvar kremvax--checked-program nil
   "The `kremvax' program that passed the version check.")
 
+(defvar kremvax--version nil
+  "What `kremvax --json version' printed, for `kremvax--checked-program'.")
+
 (defvar kremvax--profile nil
   "Your profile, as `kremvax profile' printed it when Kremvax started.")
 
@@ -341,7 +350,32 @@ didn't say.")
           (user-error "Kremvax %s or later is needed, and `%s --json version' printed: %s"
                       kremvax-minimum-version program
                       (kremvax--clean-line (kremvax--first-line errors output))))
-        (setq kremvax--checked-program program)))))
+        (setq kremvax--checked-program program)
+        (setq kremvax--version version)))))
+
+(defun kremvax--program-version ()
+  "Return Kremvax's version and where its program is, in one line.
+Such as \"0.1.0-alpha.9, ~/.cargo/bin/kremvax\".  Call it after
+`kremvax--check-version'."
+  (format "%s, %s"
+          (kremvax--clean-line (or (alist-get 'version kremvax--version) "unknown"))
+          (if kremvax--checked-program
+              (abbreviate-file-name kremvax--checked-program)
+            "not checked yet")))
+
+;;;###autoload
+(defun kremvax-version ()
+  "Say which versions of kremvax.el and Kremvax are running.
+Kremvax's is the version of `kremvax-program', named with where it
+was found, since another may come first on your PATH."
+  (interactive)
+  (message "%s"
+           (concat "kremvax.el " (or kremvax-version "of an unknown version")
+                   (condition-case err
+                       (progn
+                         (kremvax--check-version)
+                         (concat ", Kremvax " (kremvax--program-version)))
+                     (user-error (concat ".  " (error-message-string err)))))))
 
 (defun kremvax--home-name ()
   "Return the name of the home for Kremvax to use, or nil for the usual one."
@@ -411,7 +445,8 @@ didn't say.")
 
 ;;;###autoload
 (defun kremvax-whoami ()
-  "Say who you are on Kremvax, and where your secret key is.
+  "Say who you are on Kremvax, and where your secret key is, in one line.
+People, \\[kremvax-people], shows your whole npub, with \\<kremvax-people-mode-map>\\[kremvax-people-copy-npub] to copy it, and the rest.
 Whoever has your secret key can post as you: keep a backup of it,
 and never share it.  Kremvax 0.1.0-alpha.9 or later says where it is."
   (interactive)
@@ -419,16 +454,15 @@ and never share it.  Kremvax 0.1.0-alpha.9 or later says where it is."
     (kremvax--check-version)
     (let* ((me (kremvax--run "whoami"))
            (name (kremvax--clean-line (alist-get 'name (kremvax--run "profile"))))
-           (npub (alist-get 'npub me))
+           (npub (kremvax--short-npub (alist-get 'npub me)))
            (key-file (alist-get 'secret_key_file me)))
       (message "%s"
                (concat "You are "
-                       (if (seq-empty-p name) npub (format "%s, %s" name npub))
-                       ".  "
+                       (if (seq-empty-p name) npub (format "%s (%s)" name npub))
+                       "; "
                        (if key-file
-                           (format "Your secret key is in %s: keep a backup, and never share it"
-                                   (abbreviate-file-name key-file))
-                         "Kremvax 0.1.0-alpha.9 or later also says where your secret key is"))))))
+                           (format "secret key in %s" (abbreviate-file-name key-file))
+                         "Kremvax 0.1.0-alpha.9 or later says where your secret key is"))))))
 
 ;;;; Syncing and scanning
 
@@ -2662,6 +2696,11 @@ reading works meanwhile."
   "What People is drawn from: what `kremvax trusted' printed, and `kremvax muted'.
 A cons of the two.")
 
+(defvar-local kremvax--people-you nil
+  "What People's You section is drawn from.
+An alist of what `kremvax whoami', `kremvax profile' and `kremvax
+relays' printed, under `whoami', `profile' and `relays'.")
+
 (defvar-keymap kremvax-people-mode-map
   :doc "Keys in Kremvax's People buffer."
   "RET" #'kremvax-people-open
@@ -2679,10 +2718,13 @@ A cons of the two.")
 
 (define-derived-mode kremvax-people-mode special-mode "Kremvax People"
   "Major mode for Kremvax's People buffer: whom you trust, and what you muted.
-It lists the people you trust, who are on your public trust list; the
-people you trust through them, as far as the trust depth goes, with
-whom each is trusted through; the people you don't trust; and the
-people and threads you muted.  The last two are kept on this machine.
+It starts with you: your name and npub, where your secret key and
+config are, your relays, and the versions of Kremvax and kremvax.el
+running.  Then it lists the people you trust, who are on your public
+trust list; the people you trust through them, as far as the trust
+depth goes, with whom each is trusted through; the people you don't
+trust; and the people and threads you muted.  The last two are kept
+on this machine.
 
 \\<kremvax-people-mode-map>The keys for trust and mutes act on the person or the thread on this
 line as they do on a post: \\[kremvax-trust-author] trusts them, or stops trusting them, \\[kremvax-distrust-author] marks
@@ -2693,7 +2735,7 @@ trust lists of the people you trust.  Every Kremvax buffer redraws
 after each, and point stays on the same person.
 
 \\[kremvax-people-open] on a thread you muted opens it, and \\[kremvax-people-copy-npub] copies the npub of the person on
-this line.
+this line, or yours on your Public key line.
 
 \\{kremvax-people-mode-map}"
   :interactive nil
@@ -2841,6 +2883,10 @@ TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
     (kremvax--redraw
      '(kremvax-people-line kremvax-people-key)
      (lambda ()
+       (when kremvax--people-you
+         (funcall heading "You")
+         (kremvax--people-you-insert)
+         (insert "\n"))
        (funcall heading "People you trust (✓), on your public trust list")
        (if direct
            (dolist (person direct)
@@ -2876,14 +2922,44 @@ TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
        (unless (or muted-people threads)
          (kremvax--people-hint "Nothing.  \\[kremvax-mute-author] on a post mutes its author, and \\[kremvax-mute-thread] its thread."))))))
 
+(defun kremvax--people-you-insert ()
+  "Insert the lines of People's You section, from `kremvax--people-you'."
+  (let* ((me (alist-get 'whoami kremvax--people-you))
+         (name (kremvax--clean-line (alist-get 'name (alist-get 'profile kremvax--people-you))))
+         (relays (append (alist-get 'relays (alist-get 'relays kremvax--people-you)) nil))
+         (key-file (alist-get 'secret_key_file me))
+         (config-file (alist-get 'config_file me))
+         (newer "Kremvax 0.1.0-alpha.9 or later says where")
+         (field (lambda (label value &rest properties)
+                  (insert (apply #'propertize (format "   %-11s  %s" label value) properties)
+                          "\n"))))
+    (funcall field "Name" (if (seq-empty-p name) "none yet" name))
+    (funcall field "Public key" (alist-get 'npub me)
+             'kremvax-people-item me 'kremvax-people-you t)
+    (funcall field "Secret key"
+             (if key-file
+                 (concat (abbreviate-file-name key-file) ": keep a backup, and never share it")
+               newer))
+    (funcall field "Config" (if config-file (abbreviate-file-name config-file) newer))
+    (funcall field "Relays" (if relays
+                                (mapconcat #'kremvax--clean-line relays ", ")
+                              "none yet: `kremvax relay add URL' in a terminal adds one"))
+    (funcall field "Kremvax" (kremvax--program-version))
+    (funcall field "kremvax.el" (or kremvax-version "unknown"))))
+
 (defun kremvax--people-draw ()
   "Redraw People from the local store."
   (setq kremvax--people (cons (kremvax--run "trusted") (kremvax--run "muted")))
+  (setq kremvax--people-you (list (cons 'whoami (kremvax--run "whoami"))
+                                  (cons 'profile (kremvax--run "profile"))
+                                  (cons 'relays (kremvax--run "relays"))))
   (kremvax--people-render))
 
 ;;;###autoload
 (defun kremvax-people ()
   "Show whom you trust, and the people and threads you muted.
+Above them is you: your name and npub, where your secret key and
+config are, your relays, and the versions of Kremvax and kremvax.el.
 The people you trust are on your public trust list.  Through their
 trust lists you trust more people, as far as the trust depth goes.
 The people you don't trust, and your mutes, are kept on this machine."
@@ -3022,12 +3098,16 @@ people on your trust list.  It is kept on this machine."
     (message "No earlier people or threads")))
 
 (defun kremvax-people-copy-npub ()
-  "Copy the npub of the person on this line."
+  "Copy the npub of the person on this line, or yours on your Public key line."
   (interactive nil kremvax-people-mode)
   (let* ((person (get-text-property (line-beginning-position) 'kremvax-people-item))
          (npub (or (alist-get 'npub person) (user-error "No one on this line"))))
     (kill-new npub)
-    (message "Copied %s's npub, %s" (kremvax--person-name person) npub)))
+    (message "Copied %s npub, %s"
+             (if (get-text-property (line-beginning-position) 'kremvax-people-you)
+                 "your"
+               (concat (kremvax--person-name person) "'s"))
+             npub)))
 
 (provide 'kremvax)
 ;;; kremvax.el ends here

@@ -288,6 +288,15 @@ Decided 2026-12-18, when building phase 6:
 ```text
  People · trust depth 3: + and - change it · synced 12:04
 
+You
+   Name         alice
+   Public key   npub1…
+   Secret key   ~/.local/share/kremvax/secret.key: keep a backup, and never share it
+   Config       ~/.config/kremvax/config.toml
+   Relays       wss://nos.lol, wss://relay.primal.net
+   Kremvax      0.1.0-alpha.9, ~/.cargo/bin/kremvax
+   kremvax.el   0.1.0-alpha5
+
 People you trust (✓), on your public trust list
    Ken Thompson     npub1c8g38a…tkrd
    Avery            npub19w6vft…8xlk
@@ -308,7 +317,9 @@ Muted, kept on this machine
 
 From `trusted` and `muted`: the people you trust, the people you trust
 through them, the people you don't trust, and the people and threads
-you muted. On each line a key undoes it (`untrust`, `distrust`,
+you muted. Above them, from `whoami`, `profile`, `relays` and
+`version`, is you (added 2026-12-19, in 0.1.0-alpha5; see
+[you-in-people.md](you-in-people.md)). On each line a key undoes it (`untrust`, `distrust`,
 `undistrust`, `unmute`). `+` and `-` change the trust depth, and `T`
 trusts someone by the `npub` they gave you, or by name. Typing a name
 is the only way to reach `several_people` (see section 2).
@@ -332,7 +343,7 @@ undoes it.
 | `+`, `-` | Trust depth one more, one less, from 1 to `max` |
 | `RET` | Open the thread you muted on this line |
 | `n`, `p` | Next, previous person or thread |
-| `W` | Copy the `npub` of the person on the line |
+| `W` | Copy the `npub` of the person on the line, or yours on your Public key line |
 | `g`, `?` | As in groups |
 | `q` | Back |
 
