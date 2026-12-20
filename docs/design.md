@@ -427,7 +427,10 @@ as a format string.
 2. Runs `kremvax version --json` once per session. Unless `features`
    lists `json`, it stops with "kremvax.el needs Kremvax
    0.1.0-alpha.8 or later", and what the program said.
-3. Runs `whoami`. `not_initialized` offers `init`, as above.
+3. Runs `profile`. `not_initialized` offers `init`, as above. With
+   Kremvax 0.1.0-alpha.9 or later, `init` gives `secret_key_file`, and
+   the groups buffer says where the new key is until you subscribe to
+   a group or start again (added 2026-12-19, for kremvax.el#1).
 4. Shows the groups, and starts a sync in the background.
 
 ## 4. Customization

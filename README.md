@@ -6,10 +6,11 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha3 is the whole of the first version:
+**Alpha.** Version 0.1.0-alpha4 is the whole of the first version:
 the groups you follow, a group's threads, reading a thread, trusting
-and muting, writing, Browse, and People. Kremvax itself is alpha too,
-so expect changes. See [the design](docs/design.md).
+and muting, writing, Browse, and People. It also says where your secret
+key is. Kremvax itself is alpha too, so expect changes. See
+[the design](docs/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -131,6 +132,26 @@ expect the Kremvax repository in `~/src/kremvax`.
 
 `kremvax-home` points kremvax.el at another Kremvax home, as `--home`
 does for the command.
+
+## Your secret key
+
+Your identity is a Nostr key pair. The `kremvax` program keeps its
+secret half in a file named `secret.key`, which only you can read:
+
+- Linux: `~/.local/share/kremvax/secret.key` (under `$XDG_DATA_HOME`
+  when that is set)
+- macOS: `~/Library/Application Support/kremvax/secret.key`
+- With `kremvax-home` or `KREMVAX_HOME` set: `data/secret.key` in that
+  folder
+
+`M-x kremvax-whoami` says who you are and where yours is, and right
+after kremvax.el makes your identity, the groups buffer says so too.
+Both need Kremvax 0.1.0-alpha.9 or later to know where the file is.
+
+The file holds your `nsec1…` key on one line, the form other Nostr
+clients take, so you can use the same identity there. Whoever has it
+can post as you: keep a backup, and never share it. The Kremvax GUI
+uses the same files, so it is the same identity there too.
 
 ## An invitation
 

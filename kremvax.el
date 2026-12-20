@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha3
+;; Version: 0.1.0-alpha4
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -35,6 +35,7 @@
 ;; all decided by `kremvax', and only drawn here.
 ;;
 ;; It needs Kremvax 0.1.0-alpha.8 or later.  Start with M-x kremvax.
+;; M-x kremvax-whoami says who you are, and where your secret key is.
 
 ;;; Code:
 
@@ -323,6 +324,11 @@ with the error if it failed."
 (defvar kremvax--new-npub nil
   "The npub of the identity \\[kremvax] just made, if it made one.")
 
+(defvar kremvax--new-key-file nil
+  "Where the identity \\[kremvax] just made keeps its secret key.
+Nil if it made none, or if Kremvax is older than 0.1.0-alpha.9 and
+didn't say.")
+
 (defun kremvax--check-version ()
   "Make sure `kremvax-program' is a Kremvax that has `--json'."
   (let ((program (kremvax--program)))
@@ -383,6 +389,7 @@ with the error if it failed."
     (unless (string-empty-p name)
       (kremvax--run "profile" "set" "--name" name))
     (setq kremvax--new-npub (alist-get 'npub identity))
+    (setq kremvax--new-key-file (alist-get 'secret_key_file identity))
     (message "Made your identity: %s" kremvax--new-npub)))
 
 (defun kremvax--short-npub (npub)
@@ -396,6 +403,32 @@ with the error if it failed."
   (or (kremvax--clean-line (alist-get 'name kremvax--profile))
       (let ((npub (alist-get 'npub kremvax--profile)))
         (and npub (kremvax--short-npub npub)))))
+
+(defun kremvax--key-file-note (file)
+  "Two lines saying that your secret key is in FILE, and to back it up."
+  (format "\nYour secret key is in %s.\nKeep a backup: whoever has it can post as you.\n"
+          (abbreviate-file-name file)))
+
+;;;###autoload
+(defun kremvax-whoami ()
+  "Say who you are on Kremvax, and where your secret key is.
+Whoever has your secret key can post as you: keep a backup of it,
+and never share it.  Kremvax 0.1.0-alpha.9 or later says where it is."
+  (interactive)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((me (kremvax--run "whoami"))
+           (name (kremvax--clean-line (alist-get 'name (kremvax--run "profile"))))
+           (npub (alist-get 'npub me))
+           (key-file (alist-get 'secret_key_file me)))
+      (message "%s"
+               (concat "You are "
+                       (if (seq-empty-p name) npub (format "%s, %s" name npub))
+                       ".  "
+                       (if key-file
+                           (format "Your secret key is in %s: keep a backup, and never share it"
+                                   (abbreviate-file-name key-file))
+                         "Kremvax 0.1.0-alpha.9 or later also says where your secret key is"))))))
 
 ;;;; Syncing and scanning
 
@@ -814,8 +847,11 @@ Each line is a group, with the number of posts you haven't read.
      'kremvax-group
      (lambda ()
        (if (seq-empty-p groups)
-           (insert (substitute-command-keys
-                    "\nYou follow no groups yet.  \\<kremvax-groups-mode-map>\\[kremvax-subscribe] subscribes to one, such as nostr.apps.kremvax.\n"))
+           (progn
+             (insert (substitute-command-keys
+                      "\nYou follow no groups yet.  \\<kremvax-groups-mode-map>\\[kremvax-subscribe] subscribes to one, such as nostr.apps.kremvax.\n"))
+             (when kremvax--new-key-file
+               (insert (kremvax--key-file-note kremvax--new-key-file))))
          (seq-doseq (group groups)
            (insert (kremvax--group-line group width))))))))
 
@@ -828,6 +864,7 @@ to make an identity if there is none, and start a sync."
   (kremvax--with-errors
     (kremvax--check-version)
     (setq kremvax--new-npub nil)
+    (setq kremvax--new-key-file nil)
     (setq kremvax--profile (kremvax--read-profile))
     (let* ((home (kremvax--home-name))
            (old (get-buffer "*kremvax*"))

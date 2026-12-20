@@ -8,8 +8,8 @@
 
 ;; Run with `make test'.  The tests run a stand-in for the `kremvax'
 ;; program, test/kremvax-stand-in, which prints JSON recorded from
-;; Kremvax 0.1.0-alpha.8 (in test/json) or written in the test.  They
-;; need neither Kremvax nor a relay.
+;; Kremvax 0.1.0-alpha.8 and 0.1.0-alpha.9 (in test/json) or written in
+;; the test.  They need neither Kremvax nor a relay.
 
 ;;; Code:
 
@@ -62,6 +62,7 @@ and SLEEP how many seconds to wait first."
           (kremvax--checked-program nil)
           (kremvax--profile nil)
           (kremvax--new-npub nil)
+          (kremvax--new-key-file nil)
           (kremvax--sync-process nil)
           (kremvax--sync-again nil)
           (kremvax--sync-status nil)
@@ -207,14 +208,18 @@ Those waiting for them to end run too."
     (kremvax--check-version)
     (should (equal (kremvax-test--calls) '("--json version")))))
 
-(defun kremvax-test--no-identity ()
-  "Have the stand-in say there is no identity, until one is made."
+(defun kremvax-test--no-identity (&optional alpha-8)
+  "Have the stand-in say there is no identity, until one is made.
+`init' answers as Kremvax 0.1.0-alpha.9 does, or with ALPHA-8 as
+0.1.0-alpha.8 did, without saying where the files are."
   (kremvax-test--reply "version" (kremvax-test--json "version"))
   (kremvax-test--reply "profile.once" (kremvax-test--json "not-initialized") 1)
   (kremvax-test--reply "profile" (kremvax-test--json "profile"))
   (kremvax-test--reply
    "init"
-   "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"relays\":[\"ws://127.0.0.1:7780\"]}")
+   (if alpha-8
+       "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"relays\":[\"ws://127.0.0.1:7780\"]}"
+     (kremvax-test--json "init")))
   (kremvax-test--reply "profile-set" (kremvax-test--json "profile"))
   (kremvax-test--reply "groups" "{\"mode\":\"everyone\",\"groups\":[]}"))
 
@@ -244,7 +249,33 @@ Those waiting for them to end run too."
     (should (equal (kremvax--profile-name) "carol"))
     (with-current-buffer "*kremvax*"
       (should (string-match-p "You follow no groups yet\\.  U subscribes to one"
+                              (buffer-string)))
+      (should (string-match-p (concat "\n\nYour secret key is in "
+                                      "/home/carol/\\.local/share/kremvax/secret\\.key\\.\n"
+                                      "Keep a backup: whoever has it can post as you\\.\n\\'")
                               (buffer-string))))))
+
+(ert-deftest kremvax-test-make-identity-key-file-once ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity)
+    (kremvax-test--answering (list ?n ?o) (list "carol" "ws://127.0.0.1:7780")
+      (kremvax))
+    (with-current-buffer "*kremvax*"
+      (revert-buffer)
+      (should (string-match-p "Your secret key is in" (buffer-string))))
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (should (string-match-p "You follow no groups yet" (buffer-string)))
+      (should-not (string-match-p "secret key" (buffer-string))))))
+
+(ert-deftest kremvax-test-make-identity-alpha-8 ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--no-identity t)
+    (kremvax-test--answering (list ?n ?o) (list "carol" "ws://127.0.0.1:7780")
+      (kremvax))
+    (with-current-buffer "*kremvax*"
+      (should (string-match-p "You follow no groups yet" (buffer-string)))
+      (should-not (string-match-p "secret key" (buffer-string))))))
 
 (ert-deftest kremvax-test-make-identity-syncs ()
   (kremvax-test--with-stand-in
@@ -285,6 +316,46 @@ Those waiting for them to end run too."
     (kremvax-test--answering (list ?q) nil
       (should-error (kremvax) :type 'user-error))
     (should-not (get-buffer "*kremvax*"))))
+
+(ert-deftest kremvax-test-whoami ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "whoami" (kremvax-test--json "whoami"))
+    (kremvax-test--reply "profile" (kremvax-test--json "profile"))
+    (should (equal (kremvax-test--messages (kremvax-whoami))
+                   '("You are carol, npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6.  Your secret key is in /home/carol/.local/share/kremvax/secret.key: keep a backup, and never share it")))
+    (should (equal (kremvax-test--calls)
+                   '("--json version" "--json whoami" "--json profile")))))
+
+(ert-deftest kremvax-test-whoami-no-name ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "whoami" (kremvax-test--json "whoami"))
+    (kremvax-test--reply
+     "profile"
+     "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"name\":null,\"display_name\":null,\"about\":null,\"picture\":null}")
+    (should (string-prefix-p
+             "You are npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6.  Your secret key is in "
+             (car (kremvax-test--messages (kremvax-whoami)))))))
+
+(ert-deftest kremvax-test-whoami-alpha-8 ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply
+     "whoami"
+     "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\"}")
+    (kremvax-test--reply "profile" (kremvax-test--json "profile"))
+    (should (equal (kremvax-test--messages (kremvax-whoami))
+                   '("You are carol, npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6.  Kremvax 0.1.0-alpha.9 or later also says where your secret key is")))))
+
+(ert-deftest kremvax-test-whoami-no-identity ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "whoami" (kremvax-test--json "not-initialized") 1)
+    (let ((err (should-error (kremvax-whoami) :type 'user-error)))
+      (should (equal (cadr err)
+                     "Kremvax has no identity here yet: M-x kremvax offers to make one")))
+    (should (equal (kremvax-test--calls) '("--json version" "--json whoami")))))
 
 ;;;; Groups
 
