@@ -104,7 +104,11 @@ with `use-package` on Emacs 30 or later:
 ```
 
 That installs the latest release; add `:rev :newest` for the latest
-commit.
+commit, which `package-vc-upgrade` can then update. A release can't be
+updated that way: Emacs checks out the release's commit rather than a
+branch, and `package-vc-upgrade` runs `git pull`, which needs one. To
+move to a newer release, `M-x package-delete RET kremvax RET` and
+restart Emacs; `use-package` then installs the latest release again.
 
 Or clone this repository and put it on your `load-path`:
 
