@@ -87,7 +87,7 @@ in its header line.
   install -Dm755 -t ~/.local/bin kremvax-*-linux-x86_64/kremvax
   ```
 
-  [Installing Kremvax](https://github.com/dharmatech/kremvax/blob/main/docs/installing.md)
+  [Installing Kremvax](https://github.com/dharmatech/kremvax/blob/main/docs/installing/README.md)
   says which distributions it runs on, and how to check that the
   download is genuine.
 
