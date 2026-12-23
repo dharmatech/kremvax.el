@@ -77,8 +77,22 @@ in its header line.
 
 - **Emacs 29.1 or later.**
 - **Kremvax 0.1.0-alpha.8 or later,** for its command-line tool
-  `kremvax`. There are no prebuilt binaries yet, so it is built from
-  source with Rust, on Linux or macOS:
+  `kremvax`. On Linux, with a 64-bit Intel or AMD computer, download
+  `kremvax-VERSION-linux-x86_64.tar.gz` from Kremvax's
+  [releases page](https://github.com/dharmatech/kremvax/releases),
+  then:
+
+  ```sh
+  tar xzf kremvax-*-linux-x86_64.tar.gz
+  install -Dm755 -t ~/.local/bin kremvax-*-linux-x86_64/kremvax
+  ```
+
+  [Installing Kremvax](https://github.com/dharmatech/kremvax/blob/main/docs/installing.md)
+  says which distributions it runs on, and how to check that the
+  download is genuine.
+
+  On a Mac, or for the newest code, build it from source with Rust,
+  which puts it in `~/.cargo/bin`:
 
   ```sh
   git clone https://github.com/dharmatech/kremvax
@@ -86,9 +100,12 @@ in its header line.
   cargo install --path crates/kremvax-cli
   ```
 
-  That puts `kremvax` in `~/.cargo/bin`. If Emacs can't find it there,
-  set `kremvax-program` to its full path. `M-x kremvax-version` says
-  which `kremvax` kremvax.el found, and its version.
+  If Emacs can't find `kremvax`, set `kremvax-program` to its full
+  path. `M-x kremvax-version` says which `kremvax` kremvax.el found,
+  and its version.
+
+  Kremvax's Flatpak won't do: it has only the graphical client, and
+  keeps its key and posts apart from the ones kremvax.el uses.
 
 ## Installing
 
