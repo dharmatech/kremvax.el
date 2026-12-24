@@ -528,6 +528,16 @@ Errors, by kind:
 | `usage` | A bug in kremvax.el: shows the message and asks for a report |
 | Any other | Shows the message |
 
+With `kremvax-sync-interval` set, a sync also starts that many minutes
+after the last one ended, for as long as there is a Kremvax buffer. Nobody
+asked for it, so it ends quietly: once you have paused for two seconds and
+no prompt is open, the buffers redraw, and the echo area speaks only of new
+replies, mentions and likes ("Kremvax: 1 new reply to you"). It leaves an
+open thread alone, since showing it again would mark its new posts read;
+the header line counts them, and `g` shows them. A failure shows only in
+the header lines. Pressing `g` while it runs makes it a sync like any other
+(added 2026-12-24; see [timed-sync.md](timed-sync.md)).
+
 **Text from other people** (names, subjects, bodies) is cleaned before
 it's inserted, as the CLI's text output cleans it: control characters
 other than newline and tab go, and so do the bidirectional controls
@@ -558,7 +568,7 @@ as a format string.
 | `kremvax-home` | nil | A directory, passed as `--home`. Nil uses `KREMVAX_HOME` if Emacs has it, else Kremvax's usual home |
 | `kremvax-sync-on-start` | t | Sync when `M-x kremvax` starts |
 | `kremvax-sync-after-post` | t | Sync after sending a post, deleting one, or liking one |
-| `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
+| `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none (built 2026-12-24; see [timed-sync.md](timed-sync.md)) |
 | `kremvax-indent` | 2 | Columns per level in a thread |
 | Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-liked`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note` |
 

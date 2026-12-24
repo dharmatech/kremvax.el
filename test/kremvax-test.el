@@ -92,6 +92,11 @@ nobody has replied to you or likes a post of yours."
           (kremvax--sync-again nil)
           (kremvax--sync-status nil)
           (kremvax--sync-notes nil)
+          (kremvax-sync-interval nil)
+          (kremvax--sync-quiet nil)
+          (kremvax--sync-timer nil)
+          (kremvax--pause-timer nil)
+          (kremvax--quiet-reports nil)
           (kremvax--scan-process nil)
           (kremvax--scans-waiting nil)
           (kremvax--scan-status nil)
@@ -109,6 +114,9 @@ nobody has replied to you or likes a post of yours."
        (dolist (process (list kremvax--sync-process kremvax--scan-process))
          (when (process-live-p process)
            (delete-process process)))
+       (dolist (timer (list kremvax--sync-timer kremvax--pause-timer))
+         (when timer
+           (cancel-timer timer)))
        (dolist (name (cons "*kremvax sync*" (seq-filter (lambda (name) (string-prefix-p "*kremvax" name)) (mapcar #'buffer-name (buffer-list)))))
          (when (get-buffer name)
            (kill-buffer name)))
@@ -4340,6 +4348,318 @@ trusted, trusted through others, and not trusted."
   (require 'lisp-mnt)
   (should (stringp kremvax-version))
   (should (equal kremvax-version (lm-version (locate-library "kremvax.el")))))
+
+;;;; A sync every few minutes
+
+(defmacro kremvax-test--idle (seconds &rest body)
+  "Run BODY as if no key had been pressed for SECONDS, or nil for just now.
+Batch Emacs is never idle."
+  (declare (indent 1) (debug t))
+  `(cl-letf (((symbol-function 'current-idle-time)
+              (lambda () (and ,seconds (seconds-to-time ,seconds)))))
+     ,@body))
+
+(defun kremvax-test--timed-sync ()
+  "Run the sync that the timer would start, and wait for it to end."
+  ;; Without it, nothing would run.
+  (should kremvax-sync-interval)
+  (kremvax--timed-sync)
+  (kremvax-test--wait-for-sync))
+
+(defun kremvax-test--syncs ()
+  "How many times the stand-in was asked to sync."
+  (seq-count (lambda (call) (equal call "--json sync")) (kremvax-test--calls)))
+
+(ert-deftest kremvax-test-timed-sync ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-likes"))
+    (let ((kremvax--minute 0.05)
+          (kremvax-sync-interval 1)
+          (deadline (+ (float-time) 10)))
+      (should (equal (seq-take
+                      (kremvax-test--messages
+                        (kremvax-test--idle 5
+                          (kremvax)
+                          (should (timerp kremvax--sync-timer))
+                          ;; It goes on by itself.
+                          (while (and (< (kremvax-test--syncs) 3) (< (float-time) deadline))
+                            (accept-process-output nil 0.02))
+                          (setq kremvax-sync-interval nil)
+                          (kremvax-test--wait-for-sync)))
+                      2)
+                     ;; Not a word about the posts, or the sync itself.
+                     '("Kremvax: 1 new reply to you.  3 of your posts have new likes"
+                       "Kremvax: 1 new reply to you.  3 of your posts have new likes"))))
+    (should-not kremvax--sync-timer)
+    (should (string-prefix-p "synced " kremvax--sync-status))
+    ;; The buffers were redrawn.
+    (should (member "--json groups" (cdr (member "--json sync" (kremvax-test--calls)))))))
+
+(ert-deftest kremvax-test-timed-sync-no-news ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (let ((kremvax-sync-interval 5))
+      (kremvax)
+      (kremvax-test--reply "groups" (string-replace "\"unread\":2" "\"unread\":7"
+                                                    (kremvax-test--json "groups")))
+      (should-not (kremvax-test--messages
+                    (kremvax-test--idle 5 (kremvax-test--timed-sync))))
+      ;; Only the numbers changed.
+      (with-current-buffer "*kremvax*"
+        (should (string-match-p "^ +7  comp\\.lang\\.lisp" (buffer-string)))))))
+
+(ert-deftest kremvax-test-timed-sync-schedule ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (let ((delays nil)
+          (run (symbol-function 'run-with-timer)))
+      (cl-letf (((symbol-function 'run-with-timer)
+                 (lambda (delay repeat function &rest args)
+                   (when (eq function #'kremvax--timed-sync)
+                     (push delay delays))
+                   (apply run delay repeat function args))))
+        ;; Off, unless you set it.
+        (should-not (default-toplevel-value 'kremvax-sync-interval))
+        (kremvax)
+        (kremvax-sync)
+        (kremvax-test--wait-for-sync)
+        (should-not delays)
+        ;; Set later, it starts at the next redraw.
+        (let ((kremvax-sync-interval 5))
+          (revert-buffer)
+          (should (equal delays '(300)))
+          ;; Another redraw doesn't put it off.
+          (revert-buffer)
+          (should (equal delays '(300)))
+          ;; The end of any sync does.
+          (let ((before kremvax--sync-timer))
+            (kremvax-sync)
+            (kremvax-test--wait-for-sync)
+            (should (equal delays '(300 300)))
+            (should-not (memq before timer-list)))
+          ;; A minute is the least.
+          (dolist (interval '(0 0.1 -3))
+            (setq kremvax-sync-interval interval)
+            (kremvax--sync-schedule)
+            (should (equal (car delays) 60)))
+          (dolist (interval '(nil "5" t))
+            (setq kremvax-sync-interval interval)
+            (kremvax--sync-schedule)
+            (should-not kremvax--sync-timer)))))))
+
+(ert-deftest kremvax-test-timed-sync-customize ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (unwind-protect
+        (progn
+          (funcall (get 'kremvax-sync-interval 'custom-set) 'kremvax-sync-interval 5)
+          (should (equal (default-toplevel-value 'kremvax-sync-interval) 5)))
+      (funcall (get 'kremvax-sync-interval 'custom-set) 'kremvax-sync-interval nil))
+    (should-not (default-toplevel-value 'kremvax-sync-interval))))
+
+(ert-deftest kremvax-test-timed-sync-fails ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply
+     "sync"
+     (concat "{\"error\":{\"kind\":\"unreached\",\"message\":\"no relay could be reached\","
+             "\"relays\":[{\"url\":\"wss://one\",\"connected\":false,\"new\":0,"
+             "\"problems\":[\"could not connect\"]}]}}")
+     1)
+    (let ((kremvax-sync-interval 5))
+      (kremvax)
+      (setq kremvax--sync-timer nil)
+      (should-not (kremvax-test--messages
+                    (kremvax-test--idle 5 (kremvax-test--timed-sync))))
+      (with-current-buffer "*kremvax*"
+        (should (string-match-p " · sync failed [0-9][0-9]:[0-9][0-9]\\'" (kremvax--groups-header))))
+      (with-current-buffer "*kremvax sync*"
+        (should (string-match-p "^wss://one: not reached\n  could not connect" (buffer-string))))
+      ;; It will try again.
+      (should kremvax--sync-timer)
+      ;; Any other failure says why there too.
+      (kremvax-test--reply "sync" "" 101 "thread 'main' panicked at src/main.rs\n")
+      (should-not (kremvax-test--messages
+                    (kremvax-test--idle 5 (kremvax-test--timed-sync))))
+      (with-current-buffer "*kremvax sync*"
+        (should (string-match-p "^Failed: .*panicked" (buffer-string))))
+      (let ((kremvax-program "kremvax-that-is-not-there"))
+        (should-not (kremvax-test--messages (kremvax-test--timed-sync)))
+        (with-current-buffer "*kremvax sync*"
+          (should (string-match-p "^Failed: .*kremvax-that-is-not-there" (buffer-string)))))
+      (should kremvax--sync-timer))))
+
+(ert-deftest kremvax-test-timed-sync-waits-for-a-pause ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-likes"))
+    (kremvax)
+    (let ((kremvax-sync-interval 5)
+          (idle nil)
+          (said '("Kremvax: 1 new reply to you.  3 of your posts have new likes")))
+      (cl-letf (((symbol-function 'current-idle-time)
+                 (lambda () (and idle (seconds-to-time idle)))))
+        ;; You are typing.
+        (should-not (kremvax-test--messages (kremvax-test--timed-sync)))
+        (should (equal (car (last (kremvax-test--calls))) "--json sync"))
+        (should (memq kremvax--pause-timer timer-idle-list))
+        (setq idle 1)
+        (should-not (kremvax-test--messages (kremvax--wait-for-pause)))
+        ;; Another one ends before you pause, with the same news.
+        (should-not (kremvax-test--messages (kremvax-test--timed-sync)))
+        (should (= 2 (length kremvax--quiet-reports)))
+        ;; You have stopped, but at a prompt.
+        (setq idle 5)
+        (let ((cursor-in-echo-area t))
+          (should-not (kremvax-test--messages (kremvax--wait-for-pause))))
+        (should (memq kremvax--pause-timer timer-list))
+        (should (equal (kremvax-test--messages (kremvax--wait-for-pause)) said))
+        (should-not kremvax--pause-timer)
+        (should-not kremvax--quiet-reports)
+        (should (equal (car (last (kremvax-test--calls))) "--json groups"))))))
+
+(ert-deftest kremvax-test-prompting ()
+  (should-not (kremvax--prompting-p))
+  (let ((cursor-in-echo-area t))
+    (should (kremvax--prompting-p)))
+  (with-temp-buffer
+    (setq-local isearch-mode " Isearch")
+    ;; Another buffer than the one in the window doesn't count.
+    (should-not (kremvax--prompting-p))
+    (save-window-excursion
+      (set-window-buffer nil (current-buffer))
+      (should (kremvax--prompting-p)))))
+
+(ert-deftest kremvax-test-timed-sync-and-a-thread ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax)
+    (kremvax-test--open-thread "show")
+    (let ((kremvax-sync-interval 5)
+          (text (buffer-string))
+          (shows (lambda ()
+                   (seq-count (lambda (call) (string-prefix-p "--json show" call))
+                              (kremvax-test--calls)))))
+      (should (= 1 (funcall shows)))
+      (kremvax-test--reply "threads" (kremvax-test--thread-list
+                                      "comp.lang.lisp" '("other" 3)
+                                      (list kremvax-test--thread-id 2)))
+      (should-not (kremvax-test--messages
+                    (kremvax-test--idle 5 (kremvax-test--timed-sync))))
+      ;; It isn't read again, so its new posts stay unread.
+      (should (= 1 (funcall shows)))
+      (should (equal (buffer-string) text))
+      (should (string-prefix-p
+               " comp.lang.lisp · 2 new posts here: g shows them · People you don't know"
+               (kremvax--thread-header)))
+      (kremvax-test--reply "threads" (kremvax-test--thread-list
+                                      "comp.lang.lisp" (list kremvax-test--thread-id 1)))
+      (kremvax-test--idle 5 (kremvax-test--timed-sync))
+      (should (string-match-p " · 1 new post here: g shows it · " (kremvax--thread-header)))
+      ;; g shows it at once, before the sync ends, and even if that fails.
+      (kremvax-test--reply "sync" "" 1 "no\n")
+      (kremvax-sync)
+      (should (= 2 (funcall shows)))
+      (should-not (string-match-p "new post" (kremvax--thread-header)))
+      (kremvax-test--wait-for-sync)
+      ;; With nothing waiting, g only syncs.
+      (kremvax-sync)
+      (should (= 2 (funcall shows))))))
+
+(ert-deftest kremvax-test-thread-shown-again-counts-as-read ()
+  ;; The groups buffer was redrawn before the thread, and said 1 unread.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (kremvax-test--open-thread "show")
+    (delete-file (expand-file-name "calls" kremvax-test--dir))
+    (kremvax--refresh-all)
+    (should (equal (mapcar (lambda (call) (substring call 0 11)) (kremvax-test--calls))
+                   '("--json grou" "--json show")))
+    (kremvax-test--reply "show" (kremvax-test--json "show-new"))
+    (delete-file (expand-file-name "calls" kremvax-test--dir))
+    (kremvax--refresh-all)
+    (should (equal (mapcar (lambda (call) (substring call 0 11)) (kremvax-test--calls))
+                   '("--json grou" "--json show" "--json grou")))))
+
+(ert-deftest kremvax-test-timed-sync-and-you ()
+  ;; Once you ask for a sync, the one running reports like any other.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync") nil nil 0.3)
+    (let ((kremvax-sync-interval 5))
+      (kremvax)
+      (kremvax--timed-sync)
+      (should kremvax--sync-quiet)
+      (should (equal (kremvax-test--messages
+                       (kremvax-sync)
+                       (kremvax-test--wait-for-sync))
+                     '("Kremvax is already syncing" "Synced: 5 new posts or updates")))
+      ;; So does one that sends a like.
+      (kremvax--timed-sync)
+      (should (equal (kremvax-test--messages
+                       (kremvax-sync "You like Bill Joy's post; syncing to send it")
+                       (kremvax-test--wait-for-sync))
+                     '("You like Bill Joy's post; syncing to send it; that starts when the sync running now ends"
+                       "Synced: 5 new posts or updates" "Synced: 5 new posts or updates")))
+      ;; The timer finds a sync running: that one will do.
+      (let ((syncs (kremvax-test--syncs)))
+        (kremvax-sync)
+        (kremvax--timed-sync)
+        (should-not kremvax--sync-again)
+        (should-not kremvax--sync-quiet)
+        (kremvax-test--wait-for-sync)
+        (should (= (kremvax-test--syncs) (1+ syncs)))))))
+
+(ert-deftest kremvax-test-timed-sync-waits-for-scan ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax-test--reply "browse---scan" (kremvax-test--json "browse-scan") nil nil 0.3)
+    (let ((kremvax-sync-interval 5))
+      (kremvax)
+      (kremvax--scan nil)
+      (should (equal (kremvax-test--messages
+                       (kremvax-test--idle 5
+                         (kremvax-test--timed-sync)))
+                     '("Scanned your relays: 1782 new posts or profiles")))
+      (should (= 1 (kremvax-test--syncs)))
+      ;; Unless you ask for one meanwhile.
+      (kremvax--scan nil)
+      (kremvax--timed-sync)
+      (should (eq kremvax--sync-again 'quiet))
+      (should (member "Synced: 5 new posts or updates"
+                      (kremvax-test--messages
+                        (kremvax-sync)
+                        (kremvax-test--wait-for-sync)))))))
+
+(ert-deftest kremvax-test-timed-sync-stops ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-likes"))
+    (let ((kremvax-sync-interval 5))
+      (kremvax)
+      ;; Out of sight, it goes on.
+      (with-current-buffer "*kremvax*"
+        (quit-window))
+      (should (kremvax--open-p))
+      (kremvax-test--idle nil (kremvax-test--timed-sync))
+      (should (= 1 (kremvax-test--syncs)))
+      ;; With no Kremvax buffer, it doesn't, nor does it say anything.
+      (kill-buffer "*kremvax*")
+      (should-not (kremvax-test--messages
+                    (kremvax-test--idle 5 (kremvax--wait-for-pause))))
+      (kremvax--timed-sync)
+      (should-not (kremvax--syncing-p))
+      (should-not kremvax--sync-timer)
+      ;; Until you open one.
+      (kremvax-replies)
+      (should kremvax--sync-timer))))
 
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

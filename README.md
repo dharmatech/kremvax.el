@@ -6,7 +6,7 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha9 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha10 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
 muting, writing, Browse, and People), with the first four of the
 features Kremvax has gained since: mentions, replies to you, likes, and
@@ -92,6 +92,9 @@ Kremvax, in Rust.
   then on to the next group. Replies to you counts as the first one.
 - **Syncing in the background,** with `g`, when it starts, and after
   you post or like a post. You can go on reading while it syncs or scans.
+  With `(setq kremvax-sync-interval 5)` in your init file, it also syncs
+  every five minutes. Such a sync speaks up only when it brings new
+  replies, mentions or likes for you, and only once you pause.
 
 Press `?` in any Kremvax buffer for its keys; a draft shows its own
 in its header line.

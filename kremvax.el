@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha9
+;; Version: 0.1.0-alpha10
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -75,6 +75,25 @@ otherwise Kremvax's usual home."
 The sync sends it to your relays at once.  Otherwise it waits for the
 next sync."
   :type 'boolean)
+
+(defcustom kremvax-sync-interval nil
+  "Minutes between syncs in the background, or nil for none.
+They are counted from the end of the last sync, whatever started it,
+and 1 is the least.  Such a sync says something only when it brings
+new replies to you, mentions of you or likes of your posts, once you
+have stopped typing.  It leaves an open thread as it is, so that its
+new posts don't count as read, and says in the header line how many
+there are.
+
+This goes on as long as there is a Kremvax buffer, on the screen or
+not."
+  :type '(choice (const :tag "None" nil)
+                 (number :tag "Minutes" :value 5))
+  :set (lambda (symbol value)
+         (set-default-toplevel-value symbol value)
+         ;; Not yet there when this file is loading.
+         (when (fboundp 'kremvax--sync-schedule)
+           (kremvax--sync-schedule))))
 
 (defcustom kremvax-indent 2
   "How many columns each level of replies is indented in a thread."
@@ -485,7 +504,11 @@ and never share it."
   "The `kremvax sync' running in the background, if any.")
 
 (defvar kremvax--sync-again nil
-  "Whether to sync when the command running in the background ends.")
+  "Whether to sync when the command running in the background ends.
+It is `quiet' for a sync that `kremvax-sync-interval' asked for.")
+
+(defvar kremvax--sync-quiet nil
+  "Whether nobody asked for the sync running, but `kremvax-sync-interval'.")
 
 (defvar kremvax--sync-status nil
   "How the last sync of this session went, for header lines.")
@@ -504,6 +527,27 @@ Each is the name of a branch to scan, or nil to scan everything.")
 
 (defvar kremvax--scan-status nil
   "How the last scan of this session went, for the header line of Browse.")
+
+;; A sync every few minutes, for `kremvax-sync-interval'.  You may be
+;; doing anything when it ends, so it waits until you pause before it
+;; redraws, which takes a moment, and before it says something, which
+;; your next key would erase.
+
+(defvar kremvax--minute 60
+  "How many seconds a minute of `kremvax-sync-interval' has.
+The tests have less time.")
+
+(defvar kremvax--pause 2
+  "How many seconds without a key make a pause.")
+
+(defvar kremvax--sync-timer nil
+  "The timer for the next quiet sync, if it is set.")
+
+(defvar kremvax--pause-timer nil
+  "The timer that waits for a pause after a quiet sync, if it is set.")
+
+(defvar kremvax--quiet-reports nil
+  "What the quiet syncs printed that you haven't been told about.")
 
 (defvar-local kremvax--refresh nil
   "The function that redraws this Kremvax buffer from the local store.")
@@ -526,8 +570,10 @@ Each is the name of a branch to scan, or nil to scan everything.")
         ((kremvax--scanning-p) "[scan]")
         (t "")))
 
-(defun kremvax--sync-start ()
-  "Start a sync in the background."
+(defun kremvax--sync-start (&optional quiet)
+  "Start a sync in the background.
+With QUIET, it is one that `kremvax-sync-interval' asked for."
+  (setq kremvax--sync-quiet quiet)
   (setq kremvax--sync-process
         (kremvax--run-async '("sync") #'kremvax--sync-done #'kremvax--sync-failed))
   (force-mode-line-update t))
@@ -535,10 +581,15 @@ Each is the name of a branch to scan, or nil to scan everything.")
 (defun kremvax-sync (&optional note)
   "Send what you wrote and fetch new posts, in the background.
 The Kremvax buffers redraw when it ends.  If a scan is running, the
-sync starts when it ends.  NOTE, from a program, is said in place of
+sync starts when it ends.  In a thread that new posts are waiting
+for, they show at once.  NOTE, from a program, is said in place of
 \"Syncing...\"."
   (interactive)
   (kremvax--check-version)
+  (unless note
+    (kremvax--thread-show-waiting))
+  ;; If a quiet one is running, you want to hear how it went now.
+  (setq kremvax--sync-quiet nil)
   (cond
    ((and (kremvax--syncing-p) (not note))
     (message "Kremvax is already syncing"))
@@ -568,6 +619,13 @@ A mention here is a post that only mentions you."
                            (concat (kremvax--count mentions "new mention") " of you"))))
           " and "))))
 
+(defun kremvax--newly-liked (report)
+  "How many of your posts have new likes in the sync REPORT, or nil."
+  (pcase (length (alist-get 'likes report))
+    (0 nil)
+    (1 "1 of your posts has new likes")
+    (posts (format "%d of your posts have new likes" posts))))
+
 (defun kremvax--sync-summary (report)
   "What the sync REPORT brought, for the echo area.
 It counts the replies to you, and your posts with new likes, rather
@@ -596,10 +654,7 @@ delete a post or a like."
                       "")
                     (if (> (+ unsent unreached) 0) " (M-x kremvax-sync-details)" ""))
             (kremvax--new-for-you report)
-            (pcase (length (alist-get 'likes report))
-              (0 nil)
-              (1 "1 of your posts has new likes")
-              (posts (format "%d of your posts have new likes" posts)))
+            (kremvax--newly-liked report)
             ;; A sync asks only about the groups you follow, so that
             ;; "0 new" isn't read as "nothing out there".
             (and (assq 'groups report)
@@ -607,14 +662,17 @@ delete a post or a like."
                  "You follow no groups, so only replies to you and likes of your posts were fetched")))
      ".  ")))
 
-(defun kremvax--write-sync-details (relays unsent)
-  "Write what each of RELAYS did, and the UNSENT items, to *kremvax sync*."
+(defun kremvax--write-sync-details (relays unsent &optional problem)
+  "Write what each of RELAYS did, and the UNSENT items, to *kremvax sync*.
+PROBLEM is what went wrong, if no relay was asked."
   (with-current-buffer (get-buffer-create "*kremvax sync*")
     (unless (derived-mode-p 'special-mode)
       (special-mode))
     (let ((inhibit-read-only t))
       (erase-buffer)
       (insert (format-time-string "Sync of %Y-%m-%d %H:%M:%S\n\n"))
+      (when problem
+        (insert "Failed: " problem "\n"))
       (seq-doseq (relay relays)
         (insert (kremvax--clean-line (alist-get 'url relay)) ": "
                 (if (alist-get 'connected relay)
@@ -645,8 +703,9 @@ A sync goes before the scans.  It starts quietly, so that the echo
 area still says how the command that ended went."
   (force-mode-line-update t)
   (cond (kremvax--sync-again
-         (setq kremvax--sync-again nil)
-         (kremvax--sync-start))
+         (let ((quiet (eq kremvax--sync-again 'quiet)))
+           (setq kremvax--sync-again nil)
+           (kremvax--sync-start quiet)))
         (kremvax--scans-waiting
          (kremvax--scan-start (pop kremvax--scans-waiting)))))
 
@@ -659,20 +718,101 @@ since its message replaces this one."
     (setq kremvax--sync-notes nil)))
 
 (defun kremvax--sync-done (report)
-  "Tell what happened in the sync REPORT, and redraw the Kremvax buffers."
+  "Tell what happened in the sync REPORT, and redraw the Kremvax buffers.
+If nobody asked for the sync, that waits for a pause."
   (setq kremvax--sync-status (format-time-string "synced %H:%M"))
   (kremvax--write-sync-details (alist-get 'relays report) (alist-get 'unsent report))
-  (kremvax--refresh-all)
-  (kremvax--sync-message (kremvax--sync-summary report))
+  (if kremvax--sync-quiet
+      (progn
+        (push report kremvax--quiet-reports)
+        (kremvax--wait-for-pause))
+    (kremvax--refresh-all)
+    (kremvax--sync-message (kremvax--sync-summary report)))
+  (kremvax--sync-schedule)
   (kremvax--background-ended))
 
 (defun kremvax--sync-failed (err)
-  "Show the error ERR that ended a sync."
+  "Show the error ERR that ended a sync.
+If nobody asked for the sync, only header lines say that it failed."
   (setq kremvax--sync-status (format-time-string "sync failed %H:%M"))
-  (when (equal (kremvax--error-kind err) "unreached")
-    (kremvax--write-sync-details (alist-get 'relays (kremvax--error-data err)) nil))
-  (kremvax--sync-message (concat "Sync failed: " (kremvax--describe-error err)))
+  (if (equal (kremvax--error-kind err) "unreached")
+      (kremvax--write-sync-details (alist-get 'relays (kremvax--error-data err)) nil)
+    (kremvax--write-sync-details nil nil (kremvax--describe-error err)))
+  (unless kremvax--sync-quiet
+    (kremvax--sync-message (concat "Sync failed: " (kremvax--describe-error err))))
+  (kremvax--sync-schedule)
   (kremvax--background-ended))
+
+(defun kremvax--open-p ()
+  "Whether there is a Kremvax buffer, on the screen or not."
+  (seq-some (lambda (buffer) (buffer-local-value 'kremvax--refresh buffer))
+            (buffer-list)))
+
+(defun kremvax--sync-schedule ()
+  "Set the timer for the next quiet sync, counting from now.
+If `kremvax-sync-interval' is nil, or there is no Kremvax buffer,
+there won't be one."
+  (when kremvax--sync-timer
+    (cancel-timer kremvax--sync-timer))
+  (setq kremvax--sync-timer
+        (and (numberp kremvax-sync-interval)
+             (kremvax--open-p)
+             (run-with-timer (* kremvax--minute (max 1 kremvax-sync-interval)) nil
+                             #'kremvax--timed-sync))))
+
+(defun kremvax--timed-sync ()
+  "Sync quietly, since `kremvax-sync-interval' has passed.
+The end of the sync sets the timer again."
+  (setq kremvax--sync-timer nil)
+  (when (and (numberp kremvax-sync-interval) (kremvax--open-p))
+    (cond ((kremvax--syncing-p))
+          ((kremvax--scanning-p)
+           (unless kremvax--sync-again
+             (setq kremvax--sync-again 'quiet)))
+          (t (condition-case err
+                 (kremvax--sync-start t)
+               (error (kremvax--sync-failed err)))))))
+
+(defun kremvax--prompting-p ()
+  "Whether Emacs is asking you something, or searching as you type."
+  (or (active-minibuffer-window)
+      cursor-in-echo-area
+      (buffer-local-value 'isearch-mode (window-buffer))))
+
+(defun kremvax--wait-for-pause ()
+  "Tell about the quiet syncs once you have paused, or now if you have.
+A pause is `kremvax--pause' seconds without a key, and without a
+prompt open."
+  (when kremvax--pause-timer
+    (cancel-timer kremvax--pause-timer)
+    (setq kremvax--pause-timer nil))
+  (let ((idle (current-idle-time)))
+    (cond ((kremvax--prompting-p)
+           (setq kremvax--pause-timer (run-with-timer 1 nil #'kremvax--wait-for-pause)))
+          ((and idle (>= (float-time idle) kremvax--pause))
+           (kremvax--tell-quietly))
+          (t
+           (setq kremvax--pause-timer
+                 (run-with-idle-timer kremvax--pause nil #'kremvax--wait-for-pause))))))
+
+(defun kremvax--tell-quietly ()
+  "Redraw after the quiet syncs, and say if they brought news for you.
+A thread isn't redrawn, since that would mark its new posts read, but
+its header line counts them."
+  (let* ((reports (nreverse kremvax--quiet-reports))
+         (all (mapcar (lambda (key)
+                        (cons key (seq-uniq (seq-mapcat (lambda (report)
+                                                          (append (alist-get key report) nil))
+                                                        reports))))
+                      '(replies mentions likes)))
+         (news (delq nil (list (kremvax--new-for-you all) (kremvax--newly-liked all)))))
+    (setq kremvax--quiet-reports nil)
+    (when (kremvax--open-p)
+      (kremvax--refresh-all (get-buffer "*kremvax thread*"))
+      (ignore-errors
+        (kremvax--thread-count-waiting))
+      (when news
+        (message "Kremvax: %s" (string-join news ".  "))))))
 
 (defun kremvax--scan-what (prefix)
   "The scope of a scan of PREFIX, in words, or of everything if nil."
@@ -751,19 +891,33 @@ REPORT is what `kremvax browse --scan' printed."
 
 ;;;; Redrawing
 
+(defun kremvax--refresh-buffers (buffers)
+  "Redraw BUFFERS, Kremvax buffers, from the local store.
+Return whether that marked something read."
+  (let ((read nil))
+    (dolist (buffer buffers read)
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (condition-case err
+              (when (eq (funcall kremvax--refresh) 'read)
+                (setq read t))
+            (error (message "%s" (kremvax--describe-error err)))))))))
+
 (defun kremvax--refresh-all (&optional except)
   "Redraw every Kremvax buffer from the local store, but EXCEPT.
-A thread comes last: `kremvax--followed-p' reads the groups buffer."
-  (dolist (buffer (seq-sort-by (lambda (buffer)
-                                 (if (eq (buffer-local-value 'major-mode buffer)
-                                         'kremvax-thread-mode)
-                                     1 0))
-                               #'< (buffer-list)))
-    (with-current-buffer buffer
-      (when (and kremvax--refresh (not (eq buffer except)))
-        (condition-case err
-            (funcall kremvax--refresh)
-          (error (message "%s" (kremvax--describe-error err))))))))
+A thread comes last: `kremvax--followed-p' reads the groups buffer.
+If it shows new posts, that marks them read, so the others are
+redrawn once more."
+  (let* ((buffers (seq-filter (lambda (buffer)
+                                (and (buffer-local-value 'kremvax--refresh buffer)
+                                     (not (eq buffer except))))
+                              (buffer-list)))
+         (thread-p (lambda (buffer)
+                     (eq (buffer-local-value 'major-mode buffer) 'kremvax-thread-mode)))
+         (others (seq-remove thread-p buffers)))
+    (kremvax--refresh-buffers others)
+    (when (kremvax--refresh-buffers (seq-filter thread-p buffers))
+      (kremvax--refresh-buffers others))))
 
 (defun kremvax--place-at (properties position)
   "Where POSITION is, so that `kremvax--find-place' can find it again.
@@ -850,6 +1004,9 @@ that showed it before will put it back, goes back to the line whose
 property has the value it had, or else to the same line.  Each window
 showing it stays scrolled to the same line too.  PROPERTIES is that
 text property, or a list of them, tried in turn."
+  ;; In case this is the first Kremvax buffer, or the interval was nil.
+  (unless (or kremvax--sync-timer (kremvax--syncing-p))
+    (kremvax--sync-schedule))
   (let* ((place (lambda (position) (kremvax--place-at properties position)))
          (windows (get-buffer-window-list nil nil t))
          (markers (kremvax--saved-points))
@@ -1590,6 +1747,10 @@ It is nil for a thread opened from anywhere else.")
 (defvar-local kremvax--liked nil
   "Whether this thread was opened from Likes.")
 
+(defvar-local kremvax--waiting 0
+  "How many new posts of this thread a quiet sync brought.
+They aren't shown, since that would mark them read.")
+
 (defvar-local kremvax--followed nil
   "Whether you follow the group of this thread.")
 
@@ -1682,6 +1843,12 @@ relays for the rest.
              (string-join
               (delq nil
                     (list (kremvax--clean-line (alist-get 'group kremvax--show))
+                          ;; Early, so that a narrow window doesn't cut it off.
+                          (and (> kremvax--waiting 0)
+                               (concat (kremvax--count kremvax--waiting "new post") " here: "
+                                       (substitute-command-keys
+                                        "\\<kremvax-thread-mode-map>\\[kremvax-sync]")
+                                       (if (= kremvax--waiting 1) " shows it" " shows them")))
                           (and mode (concat "People you don't know: "
                                             (kremvax--mode-words mode)))
                           (cond (kremvax--all
@@ -1957,15 +2124,44 @@ redrawn after every change, and before a thread."
                (not (member (alist-get 'id post) kremvax--new-posts)))
       (push (alist-get 'id post) kremvax--new-posts)))
   (setq kremvax--show data)
+  (setq kremvax--waiting 0)
   (setq kremvax--followed (kremvax--followed-p (alist-get 'group data)))
   (kremvax--thread-render))
 
 (defun kremvax--thread-draw (&optional always)
   "Read this thread again and redraw it, if it is in a window, or ALWAYS.
 A thread nobody is looking at isn't read again, since reading it
-marks it read."
+marks it read.  Return `read' if that marked new posts read."
   (when (or always (get-buffer-window (current-buffer) t))
-    (kremvax--thread-take (kremvax--run "show" kremvax--thread-id))))
+    (let ((data (kremvax--run "show" kremvax--thread-id)))
+      (kremvax--thread-take data)
+      (and (seq-some (lambda (post) (alist-get 'unread post))
+                     (alist-get 'posts data))
+           'read))))
+
+(defun kremvax--thread-count-waiting ()
+  "Count the new posts of the open thread, if any, for its header line."
+  (let ((buffer (get-buffer "*kremvax thread*")))
+    (when buffer
+      (with-current-buffer buffer
+        (let ((thread (seq-find (lambda (thread)
+                                  (equal (alist-get 'id thread) kremvax--thread-id))
+                                (alist-get 'threads
+                                           (kremvax--run "threads" (alist-get 'group kremvax--show))))))
+          (setq kremvax--waiting (or (alist-get 'unread thread) 0))
+          (force-mode-line-update t))))))
+
+(defun kremvax--thread-show-waiting ()
+  "Show the new posts that the open thread is waiting to show.
+That marks them read, so the other buffers are redrawn after it."
+  (let ((buffer (get-buffer "*kremvax thread*")))
+    (when (and buffer
+               (> (buffer-local-value 'kremvax--waiting buffer) 0)
+               (get-buffer-window buffer t))
+      (with-current-buffer buffer
+        (kremvax--with-errors
+          (kremvax--thread-draw)))
+      (kremvax--refresh-all buffer))))
 
 (defun kremvax--threads-buffer (group)
   "The thread list of GROUP, if there is one."
