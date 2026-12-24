@@ -6,11 +6,12 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha7 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha8 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with the first two of the features
-Kremvax has gained since: mentions, and replies to you. Kremvax itself
-is alpha too, so expect changes. See [the design](docs/design/design.md).
+muting, writing, Browse, and People), with the first three of the
+features Kremvax has gained since: mentions, replies to you, and likes.
+Kremvax itself is alpha too, so expect changes. See
+[the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -46,6 +47,10 @@ Kremvax, in Rust.
   posts you hadn't read say `new`. Replies wrap under their own post.
   Someone a post mentions shows by name, such as `@nooga ✓`, and `W`
   there copies their `npub`.
+- **Likes:** a heart after a post's date says how many people like it,
+  and is filled if you do. `l` likes the post at point, or takes your
+  like back, and `L` says who likes it. Likes are public. Those of
+  people you muted, or whose posts the reading mode hides, don't count.
 - **Trust and mute** on the post at point, or the thread on the line:
   `t` to trust its author, `x` to mark them as someone you don't
   trust, `m` to mute them, and `M` to mute the thread. Pressed again,
@@ -81,7 +86,7 @@ Kremvax, in Rust.
   parent, and `SPC` to read on through every thread with unread posts,
   then on to the next group. Replies to you counts as the first one.
 - **Syncing in the background,** with `g`, when it starts, and after
-  you post. You can go on reading while it syncs or scans.
+  you post or like a post. You can go on reading while it syncs or scans.
 
 Press `?` in any Kremvax buffer for its keys; a draft shows its own
 in its header line.

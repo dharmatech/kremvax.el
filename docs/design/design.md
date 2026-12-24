@@ -187,6 +187,11 @@ leaves to the front end:
   `nostr:` link, with how you stand with the person in a tooltip
   (added 2026-12-24; see [mentions.md](mentions.md)).
 
+- **Likes** show as a heart and a number at the end of the post's first
+  line, `♡ 4`, or `♥ 4` when you are one of them, with who they are in
+  a tooltip. A post with no likes that count has none (added
+  2026-12-24; see [likes.md](likes.md)).
+
 - **In a group you don't follow,** a line below the last post says that
   later posts may be missing, and that `S` looks for them: a mention
   arrives with the posts above it and nothing below (added 2026-12-24).
@@ -209,6 +214,8 @@ marks posts as they scroll into view).
 | `t` | Trust the author, or stop trusting them (asks) |
 | `x` | Don't trust the author, or undo it (asks if you trust them yourself) |
 | `m`, `M` | Mute or unmute the author, the thread |
+| `l` | Like the post, or take your like back |
+| `L` | Say who likes the post, and whose likes don't count |
 | `C` | Delete your own post (asks), as Gnus cancels an article |
 | `w`, `W` | Copy the post's id, the author's `npub`; on a mention, `W` copies that of the person mentioned |
 | `S` | Scan your relays for this group's new posts |
@@ -216,10 +223,17 @@ marks posts as they scroll into view).
 | `q` | Back to the threads, or to Replies to you |
 
 After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
-stays on the same post. When `trust` returns `namesakes`, the echo area
+stays on the same line of the same post, or on the post's first line
+if that line changed, and the window stays scrolled as it was (since
+2026-12-24; point used to go to the first line). When `trust` returns `namesakes`, the echo area
 warns that someone else you trust uses the same name. `M` works
 anywhere in the thread, not only on a post. A change to your trust
 list goes to your relays at the next sync.
+
+After `l`, the thread is redrawn from what `like` and `unlike` print,
+not with `show`, which would mark new posts read. A like is for someone else, as a post
+is, so it starts a sync, unless `kremvax-sync-after-post` is nil. `l`
+refuses your own posts, deleted ones, and what is folded.
 
 Decided 2026-12-18: `t` doesn't start a sync, unlike subscribing (and
 unlike the GUI, which syncs at once and offers Undo). The echo area
@@ -506,10 +520,10 @@ as a format string.
 | `kremvax-program` | `"kremvax"` | A name on `exec-path`, or a full path |
 | `kremvax-home` | nil | A directory, passed as `--home`. Nil uses `KREMVAX_HOME` if Emacs has it, else Kremvax's usual home |
 | `kremvax-sync-on-start` | t | Sync when `M-x kremvax` starts |
-| `kremvax-sync-after-post` | t | Sync after sending a post, or deleting one |
+| `kremvax-sync-after-post` | t | Sync after sending a post, deleting one, or liking one |
 | `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
 | `kremvax-indent` | 2 | Columns per level in a thread |
-| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note` |
+| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-liked`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note` |
 
 `--home` is used rather than `setenv`, so Emacs's own environment is
 left alone.

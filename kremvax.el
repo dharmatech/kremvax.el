@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha7
+;; Version: 0.1.0-alpha8
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -71,7 +71,7 @@ otherwise Kremvax's usual home."
   :type 'boolean)
 
 (defcustom kremvax-sync-after-post t
-  "Whether to sync in the background after you post or delete a post.
+  "Whether to sync in the background after you post, delete or like a post.
 The sync sends it to your relays at once.  Otherwise it waits for the
 next sync."
   :type 'boolean)
@@ -100,6 +100,9 @@ next sync."
 
 (defface kremvax-author '((t :inherit bold))
   "Face for the name of a post's author.")
+
+(defface kremvax-liked '((t :inherit error))
+  "Face for the heart of a post you like.")
 
 (defface kremvax-subject '((t :inherit bold))
   "Face for a thread's subject, and for a reply that changes it.")
@@ -753,34 +756,62 @@ A thread comes last: `kremvax--followed-p' reads the groups buffer."
           (error (message "%s" (kremvax--describe-error err))))))))
 
 (defun kremvax--place-at (properties position)
-  "Where POSITION is: the values of PROPERTIES on its line, and its number.
-PROPERTIES is a text property, or a list of them."
+  "Where POSITION is, so that `kremvax--find-place' can find it again.
+PROPERTIES is a text property, or a list of them.  The place is a
+list: for each property, its value on the line, and how many lines
+below the first with that value the line is; the line's number; how
+far into the line POSITION is; and the line's text."
   (save-excursion
     (goto-char position)
-    (cons (mapcar (lambda (property)
-                    (get-text-property (line-beginning-position) property))
-                  (ensure-list properties))
-          (line-number-at-pos))))
+    (let ((line (line-beginning-position)))
+      (list (mapcar (lambda (property)
+                      (let ((value (get-text-property line property)))
+                        (cons value
+                              (if value
+                                  (count-lines (or (previous-single-property-change
+                                                    (min (1+ line) (point-max)) property)
+                                                   (point-min))
+                                               line)
+                                0))))
+                    (ensure-list properties))
+            (line-number-at-pos)
+            (- position line)
+            (buffer-substring-no-properties line (line-end-position))))))
 
 (defun kremvax--find-place (properties place)
   "The position of PLACE, from `kremvax--place-at' with PROPERTIES.
-That is the first line whose first property has the value it had, or
-else the first line whose second property has, and so on, or else the
-line with the same number."
-  (save-excursion
-    (let ((match (seq-some (lambda (pair)
-                             (and (cdr pair)
-                                  (progn (goto-char (point-min))
-                                         (text-property-search-forward
-                                          (car pair) (cdr pair) t))))
-                           (seq-mapn #'cons (ensure-list properties) (car place)))))
-      (if match
-          (prop-match-beginning match)
-        (goto-char (point-min))
-        (forward-line (1- (cdr place)))
-        (when (and (eobp) (not (bobp)))
-          (forward-line -1))
-        (point)))))
+That is in the first line whose first property has the value it had,
+or else in the first line whose second property has, and so on, or
+else in the line with the same number.  When several lines have that
+value, such as those of one post, it is the line it was, if its text
+is still the same, or else the first."
+  (pcase-let ((`(,values ,number ,column ,text) place))
+    (save-excursion
+      (let* ((below 0)
+             (match (seq-some (lambda (pair)
+                                (pcase-let ((`(,property ,value . ,lines) pair))
+                                  (and value
+                                       (progn (goto-char (point-min))
+                                              (setq below lines)
+                                              (text-property-search-forward
+                                               property value t)))))
+                              (seq-mapn #'cons (ensure-list properties) values))))
+        (if (not match)
+            (progn
+              (goto-char (point-min))
+              (forward-line (1- number))
+              (when (and (eobp) (not (bobp)))
+                (forward-line -1)))
+          (goto-char (prop-match-beginning match))
+          (when (> below 0)
+            (forward-line below)
+            (unless (and (< (point) (prop-match-end match))
+                         (equal (buffer-substring-no-properties
+                                 (point) (line-end-position))
+                                text))
+              (goto-char (prop-match-beginning match))
+              (setq column 0))))
+        (min (+ (point) column) (line-end-position))))))
 
 (defun kremvax--saved-points ()
   "The markers where windows that showed this buffer before keep its point.
@@ -806,25 +837,29 @@ previous buffers and in its `quit-restore' parameter."
   "Erase this buffer and call INSERT to fill it again, keeping the place.
 Point, in the buffer, in each window showing it, and where each window
 that showed it before will put it back, goes back to the line whose
-property has the value it had, or else to the same line.  PROPERTIES
-is that text property, or a list of them, tried in turn."
-  (let* ((windows (get-buffer-window-list nil nil t))
+property has the value it had, or else to the same line.  Each window
+showing it stays scrolled to the same line too.  PROPERTIES is that
+text property, or a list of them, tried in turn."
+  (let* ((place (lambda (position) (kremvax--place-at properties position)))
+         (windows (get-buffer-window-list nil nil t))
          (markers (kremvax--saved-points))
-         (places (mapcar (lambda (position) (kremvax--place-at properties position))
-                         (append (list (point))
-                                 (mapcar #'window-point windows)
-                                 (mapcar #'marker-position markers))))
+         (here (funcall place (point)))
+         (points (mapcar place (mapcar #'window-point windows)))
+         (starts (mapcar place (mapcar #'window-start windows)))
+         (saved (mapcar place (mapcar #'marker-position markers)))
          (inhibit-read-only t))
     (erase-buffer)
     (funcall insert)
     (set-buffer-modified-p nil)
-    (goto-char (kremvax--find-place properties (car places)))
-    (seq-mapn (lambda (window place)
-                (set-window-point window (kremvax--find-place properties place)))
-              windows (cdr places))
+    (goto-char (kremvax--find-place properties here))
+    (seq-mapn (lambda (window start point)
+                ;; If that leaves point out of view, Emacs scrolls to it.
+                (set-window-start window (kremvax--find-place properties start) t)
+                (set-window-point window (kremvax--find-place properties point)))
+              windows starts points)
     (seq-mapn (lambda (marker place)
                 (set-marker marker (kremvax--find-place properties place)))
-              markers (nthcdr (1+ (length windows)) places))))
+              markers saved)))
 
 (defun kremvax--next-line-where (property direction)
   "Go DIRECTION lines at a time to the next line where PROPERTY is set.
@@ -1535,6 +1570,8 @@ It is nil for a thread opened from anywhere else.")
   "F" #'kremvax-reply-with-quote
   "R" #'kremvax-reply-with-quote
   "a" #'kremvax-post
+  "l" #'kremvax-like-post
+  "L" #'kremvax-who-likes
   "C" #'kremvax-delete-post
   "w" #'kremvax-thread-copy-id
   "W" #'kremvax-thread-copy-npub
@@ -1560,6 +1597,11 @@ replies quoting it, and \\[kremvax-post] starts a new thread in this group.  You
 post shows at once, and says not sent yet until a sync sends it.
 \\[kremvax-delete-post] deletes your own post at point, after asking, as Gnus
 cancels an article.
+
+A heart after a post's date says how many people like it, and is
+filled if you do.  \\[kremvax-like-post] likes the post at point, or takes your like
+back, and \\[kremvax-who-likes] says who likes it.  Likes are public.  Those of people
+you muted, or whose posts the reading mode hides, don't count.
 
 Someone a post mentions shows as @ and their name, with ✓ if you
 trust them.  \\[kremvax-thread-copy-npub] on a mention copies that person's npub, and
@@ -1663,6 +1705,81 @@ a deleted post."
   "Spaces for a post at DEPTH, and MORE columns."
   (make-string (+ (* depth kremvax-indent) (or more 0)) ?\s))
 
+(defun kremvax--likes-left-out (likes)
+  "The people whose likes don't count in LIKES, in words, or nil if none."
+  (let ((hidden (or (alist-get 'hidden likes) 0))
+        (muted (or (alist-get 'muted likes) 0)))
+    (and (> (+ hidden muted) 0)
+         (string-join
+          (delq nil
+                (list (pcase hidden
+                        (0 nil)
+                        (1 "1 from someone you don't know")
+                        (_ (format "%d from people you don't know" hidden)))
+                      (pcase muted
+                        (0 nil)
+                        (1 "1 from someone you muted")
+                        (_ (format "%d from people you muted" muted)))))
+          " and "))))
+
+(defun kremvax--likers (likes)
+  "The names of the people in LIKES, \"You\" first if you are one.
+Kremvax gives at most ten.  Someone with no name is left out: in a
+crowd of new keys, there are only keys."
+  (let ((people (append (alist-get 'people likes) nil)))
+    (append (and (alist-get 'mine likes) (list "You"))
+            (mapcar #'kremvax--name-in-text
+                    (seq-remove (lambda (person)
+                                  (equal (kremvax--person-name person)
+                                         (kremvax--short-npub (alist-get 'npub person))))
+                                (if (alist-get 'mine likes) (cdr people) people))))))
+
+(defun kremvax--likes-text (post)
+  "Who likes POST, and whose likes don't count, in words."
+  (let* ((likes (alist-get 'likes post))
+         (count (or (alist-get 'count likes) 0))
+         (names (kremvax--likers likes))
+         (others (- count (length names)))
+         (left-out (kremvax--likes-left-out likes))
+         ;; Kremvax fetches the likes of your own posts in any group.
+         (missing (not (or kremvax--followed (alist-get 'mine post)))))
+    (string-join
+     (delq nil
+           (list
+            (cond (names
+                   (concat (kremvax--and-list
+                            (append names
+                                    (pcase others
+                                      ((pred (> 1)) nil)
+                                      (1 '("1 other"))
+                                      (_ (list (format "%d others" others))))))
+                           (if (or (> count 1) (alist-get 'mine likes))
+                               " like this"
+                             " likes this")))
+                  ((= count 1) "1 person likes this")
+                  ((> count 1) (format "%d people like this" count))
+                  (left-out "No likes that count")
+                  (missing "No likes here yet")
+                  (t "No likes yet"))
+            (and left-out (concat "Not counted: " left-out))
+            (and missing
+                 (format "You don't follow %s, so other people's likes aren't fetched"
+                         (kremvax--clean-line (alist-get 'group kremvax--show))))))
+     ".  ")))
+
+(defun kremvax--heart (post)
+  "The end of POST's first line: a heart, and how many people like it.
+It is filled if you like it, and empty text if nobody's like counts."
+  (let* ((likes (alist-get 'likes post))
+         (count (or (alist-get 'count likes) 0))
+         (mine (alist-get 'mine likes)))
+    (if (= count 0)
+        ""
+      (concat (propertize " · " 'face 'kremvax-hidden)
+              (propertize (format "%s %d" (if mine "♥" "♡") count)
+                          'face (if mine 'kremvax-liked 'kremvax-hidden)
+                          'help-echo (kremvax--likes-text post))))))
+
 (defun kremvax--insert-post (post changed &optional toggle)
   "Insert POST in full.
 CHANGED holds the subjects of the posts that change the subject.
@@ -1689,6 +1806,7 @@ TOGGLE, if non-nil, is the note for a muted post that can fold again."
                 (propertize " · not sent yet" 'face 'kremvax-hidden) "")
             (if (alist-get 'missing_parent post)
                 (propertize " · a reply to a post not stored" 'face 'kremvax-hidden) "")
+            (kremvax--heart post)
             (or toggle "")
             "\n")
     (add-text-properties start (point)
@@ -1848,7 +1966,10 @@ reply to you, from Replies to you: point goes to it, and at the end
           (setq kremvax--thread-id (alist-get 'id data)
                 kremvax--new-posts nil
                 kremvax--expanded nil
-                kremvax--all nil))
+                kremvax--all nil)
+          ;; So that it isn't scrolled to where the last thread was.
+          (let ((inhibit-read-only t))
+            (erase-buffer)))
         (setq kremvax--next-group nil
               kremvax--reply (and reply id))
         (kremvax--thread-take data)
@@ -2907,6 +3028,54 @@ Copies may survive on relays that don't honor the request."
           (kremvax-sync "Deleted your post; syncing to ask your relays to delete it")
         (message "Deleted your post here; your relays are asked to delete it at the next sync (%s)"
                  (kremvax--global-sync-key))))))
+
+;;;; Likes
+
+(defun kremvax--post-shown-at-point ()
+  "The post at point, or an error if it is folded away or deleted."
+  (let ((fold (get-text-property (line-beginning-position) 'kremvax-toggle))
+        (post (kremvax--post-at-point)))
+    (cond ((and fold (not (member fold kremvax--expanded)))
+           (user-error "RET shows what is folded here first"))
+          ((not post) (user-error "No post here"))
+          ((not (alist-get 'body post)) (user-error "That post was deleted")))
+    post))
+
+(defun kremvax-who-likes ()
+  "Say who likes the post at point: you, the people you trust, then the rest.
+Say too how many likes don't count, because you muted the person or
+the reading mode hides their posts."
+  (interactive nil kremvax-thread-mode)
+  (message "%s" (kremvax--likes-text (kremvax--post-shown-at-point))))
+
+(defun kremvax-like-post ()
+  "Like the post at point, or take your like back.
+Likes are public.  The like, or the request to delete it, goes to your
+relays at the next sync, which starts now if `kremvax-sync-after-post'
+is set."
+  (interactive nil kremvax-thread-mode)
+  (let* ((post (kremvax--post-shown-at-point))
+         (whose (concat (kremvax--person-name (alist-get 'author post)) "'s post"))
+         (liked (alist-get 'mine (alist-get 'likes post))))
+    (when (alist-get 'mine post)
+      (user-error "You can't like your own post"))
+    (let ((result (kremvax--with-errors
+                    (kremvax--run (if liked "unlike" "like") (alist-get 'id post)))))
+      ;; Not `kremvax show', which would mark new posts read.
+      (setf (alist-get 'likes post) (alist-get 'likes result))
+      (kremvax--thread-render)
+      (cond
+       ((not (alist-get 'changed result))
+        (message "%s" (if liked
+                          (concat "You didn't like " whose ", so nothing changed")
+                        (concat "You already like " whose))))
+       ((not liked)
+        (kremvax--sent (concat "You like " whose)))
+       (kremvax-sync-after-post
+        (kremvax-sync (concat "You no longer like " whose "; syncing to take that back")))
+       (t
+        (message "You no longer like %s; your relays are asked to delete the like at the next sync (%s)"
+                 whose (kremvax--global-sync-key)))))))
 
 ;;;; Browse
 
