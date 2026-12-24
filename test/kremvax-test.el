@@ -8,7 +8,7 @@
 
 ;; Run with `make test'.  The tests run a stand-in for the `kremvax'
 ;; program, test/kremvax-stand-in, which prints JSON recorded from
-;; Kremvax 0.1.0-alpha.8 and 0.1.0-alpha.9 (in test/json) or written in
+;; Kremvax 0.1.0-alpha.8 to 0.1.0-alpha.20 (in test/json) or written in
 ;; the test.  They need neither Kremvax nor a relay.
 
 ;;; Code:
@@ -67,6 +67,7 @@ and SLEEP how many seconds to wait first."
           (kremvax--sync-process nil)
           (kremvax--sync-again nil)
           (kremvax--sync-status nil)
+          (kremvax--sync-notes nil)
           (kremvax--scan-process nil)
           (kremvax--scans-waiting nil)
           (kremvax--scan-status nil)
@@ -193,14 +194,34 @@ Those waiting for them to end run too."
   (kremvax-test--with-stand-in
     (kremvax-test--reply "version" "" 2 "error: unexpected argument '--json' found\n")
     (let ((err (should-error (kremvax--check-version) :type 'user-error)))
-      (should (string-match-p "Kremvax 0\\.1\\.0-alpha\\.8 or later is needed" (cadr err)))
+      (should (string-match-p "Kremvax 0\\.1\\.0-alpha\\.20 or later is needed" (cadr err)))
       (should (string-match-p "unexpected argument '--json' found" (cadr err))))
     (should-not kremvax--checked-program)))
 
-(ert-deftest kremvax-test-version-without-json ()
+(ert-deftest kremvax-test-version-old ()
   (kremvax-test--with-stand-in
-    (kremvax-test--reply "version" "{\"version\":\"0.1.0-alpha.9\",\"features\":[]}")
-    (should-error (kremvax--check-version) :type 'user-error)))
+    (kremvax-test--reply "version" "{\"version\":\"0.1.0-alpha.9\",\"features\":[\"json\",\"paths\"]}")
+    (let ((err (should-error (kremvax--check-version) :type 'user-error)))
+      (should (equal (cadr err)
+                     (format "Kremvax 0.1.0-alpha.20 or later is needed, and %s is 0.1.0-alpha.9: update Kremvax, then try again"
+                             (abbreviate-file-name kremvax-program)))))
+    (should-not kremvax--checked-program)
+    ;; Once it is updated, there is nothing to reset.
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax--check-version)
+    (should kremvax--checked-program)))
+
+(ert-deftest kremvax-test-version-later ()
+  (dolist (version '("0.1.0-alpha.20" "0.1.0-alpha.21" "0.1.0-alpha.100" "0.1.0-beta.1"
+                     "0.1.0" "0.2.0-alpha.1" "1.0.0" "named some other way"))
+    (kremvax-test--with-stand-in
+      (kremvax-test--reply "version" (format "{\"version\":\"%s\",\"features\":[\"json\"]}" version))
+      (kremvax--check-version)
+      (should kremvax--checked-program)))
+  (dolist (version '("0.1.0-alpha.2" "0.1.0-alpha.19" "0.0.9"))
+    (kremvax-test--with-stand-in
+      (kremvax-test--reply "version" (format "{\"version\":\"%s\",\"features\":[\"json\"]}" version))
+      (should-error (kremvax--check-version) :type 'user-error))))
 
 (ert-deftest kremvax-test-version-checked-once ()
   (kremvax-test--with-stand-in
@@ -209,18 +230,12 @@ Those waiting for them to end run too."
     (kremvax--check-version)
     (should (equal (kremvax-test--calls) '("--json version")))))
 
-(defun kremvax-test--no-identity (&optional alpha-8)
-  "Have the stand-in say there is no identity, until one is made.
-`init' answers as Kremvax 0.1.0-alpha.9 does, or with ALPHA-8 as
-0.1.0-alpha.8 did, without saying where the files are."
+(defun kremvax-test--no-identity ()
+  "Have the stand-in say there is no identity, until one is made."
   (kremvax-test--reply "version" (kremvax-test--json "version"))
   (kremvax-test--reply "profile.once" (kremvax-test--json "not-initialized") 1)
   (kremvax-test--reply "profile" (kremvax-test--json "profile"))
-  (kremvax-test--reply
-   "init"
-   (if alpha-8
-       "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"relays\":[\"ws://127.0.0.1:7780\"]}"
-     (kremvax-test--json "init")))
+  (kremvax-test--reply "init" (kremvax-test--json "init"))
   (kremvax-test--reply "profile-set" (kremvax-test--json "profile"))
   (kremvax-test--reply "groups" "{\"mode\":\"everyone\",\"groups\":[]}"))
 
@@ -265,15 +280,6 @@ Those waiting for them to end run too."
       (revert-buffer)
       (should (string-match-p "Your secret key is in" (buffer-string))))
     (kremvax)
-    (with-current-buffer "*kremvax*"
-      (should (string-match-p "You follow no groups yet" (buffer-string)))
-      (should-not (string-match-p "secret key" (buffer-string))))))
-
-(ert-deftest kremvax-test-make-identity-alpha-8 ()
-  (kremvax-test--with-stand-in
-    (kremvax-test--no-identity t)
-    (kremvax-test--answering (list ?n ?o) (list "carol" "ws://127.0.0.1:7780")
-      (kremvax))
     (with-current-buffer "*kremvax*"
       (should (string-match-p "You follow no groups yet" (buffer-string)))
       (should-not (string-match-p "secret key" (buffer-string))))))
@@ -338,16 +344,6 @@ Those waiting for them to end run too."
     (should (string-prefix-p
              "You are npub1qkpw27…kev6; secret key in "
              (car (kremvax-test--messages (kremvax-whoami)))))))
-
-(ert-deftest kremvax-test-whoami-alpha-8 ()
-  (kremvax-test--with-stand-in
-    (kremvax-test--reply "version" (kremvax-test--json "version"))
-    (kremvax-test--reply
-     "whoami"
-     "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\"}")
-    (kremvax-test--reply "profile" (kremvax-test--json "profile"))
-    (should (equal (kremvax-test--messages (kremvax-whoami))
-                   '("You are carol (npub1qkpw27…kev6); Kremvax 0.1.0-alpha.9 or later says where your secret key is")))))
 
 (ert-deftest kremvax-test-whoami-no-identity ()
   (kremvax-test--with-stand-in
@@ -932,6 +928,75 @@ MORE, a function, may set up more replies first."
   (should (equal (kremvax--body-text (concat "red \e[31mtext" (string #x202e) " here\r\n\n"))
                  "red [31mtext here"))
   (should (equal (kremvax--body-text nil) "(deleted)")))
+
+(defun kremvax-test--faces (text)
+  "The faces of the last character of the next TEXT in this buffer, as a list."
+  (search-forward text)
+  (ensure-list (get-text-property (1- (point)) 'face)))
+
+(ert-deftest kremvax-test-mentions ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-mentions")
+    ;; An emoji and a control character come before the first mention.
+    (should (equal (seq-drop (kremvax-test--lines) 2)
+                   '("🎉 [1mAsk @nooga ✓, not @nooga (not the nooga you trust), who only borrowed the name."
+                     "@Mara Lindqvist ✓ knows too, and so does @npub1jugydm…lsgv. Not @Rex ✗."
+                     "@ada, what do you think?"
+                     "> quoted: @nooga ✓, he said"
+                     "In code a link stays as typed: `nostr:npub1h86wnhejfxhjwzadgs9wd08n6sdgrr877efj67577r5xyea9tqts848uw8`")))
+    (goto-char (point-min))
+    (should (equal (kremvax-test--faces "Ask @nooga") '(kremvax-author)))
+    (should (equal (kremvax-test--faces " ✓") '(kremvax-trusted)))
+    (should (null (kremvax-test--faces ", not")))
+    (should (equal (kremvax-test--faces "you trust)") '(kremvax-namesake)))
+    (should (equal (kremvax-test--faces "@Rex ✗") '(kremvax-distrusted)))
+    ;; In a quote, the quote's face goes under a mention's.
+    (should (equal (kremvax-test--faces "> quoted") '(kremvax-quote)))
+    (should (equal (kremvax-test--faces "@nooga") '(kremvax-author kremvax-quote)))
+    (should (equal (kremvax-test--faces " ✓") '(kremvax-trusted kremvax-quote)))
+    (should (equal (kremvax-test--faces " he") '(kremvax-quote)))))
+
+(ert-deftest kremvax-test-mention-tooltips ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-mentions")
+    (goto-char (point-min))
+    (let ((tips nil) match)
+      (while (setq match (text-property-search-forward 'kremvax-mention nil nil))
+        (push (get-text-property (prop-match-beginning match) 'help-echo) tips)
+        (should (equal (car tips) (get-text-property (1- (prop-match-end match)) 'help-echo))))
+      (should (equal (nreverse tips)
+                     '("nooga (npub1h86wnh…8uw8).  You trust them"
+                       "nooga (npub1n6m9tg…pmvh).  Not the nooga you trust: the same name, another key"
+                       "Mara Lindqvist (npub1c6pp94…x0ct).  Trusted through others: you → nooga → Mara Lindqvist"
+                       "npub1jugydm…lsgv"
+                       "Rex (npub19zfrdk…f8p5).  You don't trust them"
+                       "ada (npub1dmnjqj…8ma7)"
+                       "nooga (npub1h86wnh…8uw8).  You trust them"))))))
+
+(ert-deftest kremvax-test-mention-copy-npub ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-mentions")
+    (goto-char (point-min))
+    (let ((kill-ring nil))
+      (search-forward "not @nooga")
+      (should (equal (kremvax-test--messages (kremvax-thread-copy-npub))
+                     '("Copied nooga's npub, npub1n6m9tgqzza030h086e34rkupgh9k3vx7u8lfa8ghm4dx68ufcams3apmvh")))
+      (should (equal (car kill-ring) "npub1n6m9tgqzza030h086e34rkupgh9k3vx7u8lfa8ghm4dx68ufcams3apmvh"))
+      ;; Beside the mention, it is the author's.
+      (search-forward "borrowed")
+      (kremvax-thread-copy-npub)
+      (should (equal (car kill-ring) "npub1v2mgj0hhltl85w47f369380u67qyxf3m3enardl32zkjd9uhy7xqtnqcxl")))
+    ;; The keys for trust still act on the author.
+    (goto-char (point-min))
+    (search-forward "not @nooga")
+    (should (equal (kremvax--person-name (plist-get (kremvax--target) :author)) "Don Knuth"))))
+
+(ert-deftest kremvax-test-mention-hostile-name ()
+  (let ((body (kremvax--body-text
+               "Hi X, ok"
+               [((start . 3) (end . 4)
+                 (person (name . "a\e[31m\n> b") (npub . "npub1aaaaaaaaaaaaaaaaaaaaaa")))])))
+    (should (equal body "Hi @a[31m > b, ok"))))
 
 (ert-deftest kremvax-test-thread-moving ()
   (kremvax-test--with-stand-in
@@ -1727,6 +1792,94 @@ ANSWERS is an error."
       (should (looking-at-p "alice · [-0-9: ]+$"))
       (should-not (string-search "not sent yet" (buffer-string))))))
 
+(defun kremvax-test--send-mentioning (&optional json)
+  "Send a new thread that Kremvax answers with JSON, or \"post-mentions\"."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "post.once" (kremvax-test--json "post-draft"))
+  (kremvax-post "test.kremvax")
+  (kremvax-test--draft)
+  (insert "Trying it\n\n@nooga and @nobody, hello.")
+  (kremvax-test--reply "post" (or json (kremvax-test--json "post-mentions")))
+  (kremvax-compose-send))
+
+(ert-deftest kremvax-test-post-mentions ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent"))
+    (should (equal (kremvax-test--messages
+                     (kremvax-test--send-mentioning)
+                     (kremvax-test--wait-for-sync))
+                   '("Posted \"Trying it\" in test.kremvax, mentioning nooga ✓ and Don Knuth; syncing to send it"
+                     "Synced: 0 new, 2 sent.  @nobody and @mara aren't anyone you trust, so they stayed text: paste their npubs to mention them")))
+    ;; The note is said once.
+    (should (equal (kremvax-test--messages (kremvax-sync) (kremvax-test--wait-for-sync))
+                   '("Syncing..." "Synced: 0 new, 2 sent")))))
+
+(ert-deftest kremvax-test-post-mentions-no-sync ()
+  (kremvax-test--with-stand-in
+    (let ((kremvax-sync-after-post nil))
+      (should (equal (kremvax-test--messages (kremvax-test--send-mentioning))
+                     '("Posted \"Trying it\" in test.kremvax, mentioning nooga ✓ and Don Knuth; it goes to your relays with the next sync (g).  @nobody and @mara aren't anyone you trust, so they stayed text: paste their npubs to mention them"))))
+    (should-not kremvax--sync-notes)))
+
+(ert-deftest kremvax-test-post-mentions-sync-fails ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "sync" "{\"error\":{\"kind\":\"error\",\"message\":\"the disk is full\"}}" 1)
+    (should (equal (cadr (kremvax-test--messages
+                           (kremvax-test--send-mentioning
+                            (string-replace ",\"mara\"" "" (kremvax-test--json "post-mentions")))
+                           (kremvax-test--wait-for-sync)))
+                   "Sync failed: kremvax: the disk is full.  @nobody isn't anyone you trust, so it stayed text: paste their npub to mention them"))))
+
+(ert-deftest kremvax-test-post-mentions-while-syncing ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "sync.once" (kremvax-test--json "sync") nil nil 0.5)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent"))
+    (let ((messages (kremvax-test--messages
+                      (kremvax-sync)
+                      (kremvax-test--send-mentioning)
+                      (kremvax-test--wait-for-sync))))
+      ;; The sync that sends the post is the second, and replaces what
+      ;; the first says, so both say the note.
+      (should (= (length messages) 4))
+      (should (string-prefix-p "Synced: 5 new.  @nobody and @mara " (nth 2 messages)))
+      (should (string-prefix-p "Synced: 0 new, 2 sent.  @nobody and @mara " (nth 3 messages))))
+    (should-not kremvax--sync-notes)))
+
+(ert-deftest kremvax-test-reply-mentions ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-mentions")
+    (kremvax-test--find "Don Knuth")
+    (kremvax-test--reply "reply.once" (kremvax-test--json "reply-draft"))
+    (kremvax-test--reply "reply" (kremvax-test--json "reply-mentions"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent"))
+    (kremvax-reply)
+    (kremvax-test--draft)
+    (insert "Thanks, @nooga and @nobody.")
+    (should (equal (car (kremvax-test--messages
+                          (kremvax-compose-send)
+                          (kremvax-test--wait-for-sync)))
+                   "Posted your reply in \"Who knows about mentions?\", mentioning nooga ✓; syncing to send it"))))
+
+(ert-deftest kremvax-test-post-two-called ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "post.once" (kremvax-test--json "post-draft"))
+    (kremvax-test--reply "post" (kremvax-test--json "post-two-called") 1)
+    (kremvax-post "test.kremvax")
+    (kremvax-test--draft)
+    (insert "Again\n\n@nooga?")
+    (let ((err (should-error (kremvax-compose-send) :type 'user-error)))
+      (should (equal (cadr err)
+                     "Not sent: @nooga could mean 2 people you trust: nooga (npub1h86wnh…8uw8); nooga (npub1n6m9tg…pmvh). Paste the npub of the one you mean instead of @nooga")))
+    (kremvax-test--draft)))
+
+(ert-deftest kremvax-test-and-list ()
+  (should (equal (kremvax--and-list nil) ""))
+  (should (equal (kremvax--and-list '("a")) "a"))
+  (should (equal (kremvax--and-list '("a" "b")) "a and b"))
+  (should (equal (kremvax--and-list '("a" "b" "c")) "a, b and c")))
+
 (ert-deftest kremvax-test-compose-kill ()
   (kremvax-test--with-stand-in
     (kremvax-test--open-thread "show-before")
@@ -1760,6 +1913,8 @@ ANSWERS is an error."
   (should (equal (kremvax--post-words
                   '((body . "Note: this is mine,\nand it runs on and on past fifty characters, see")))
                  "\"Note: this is mine, and it runs on and on past fi…\""))
+  (let ((post (aref (alist-get 'posts (kremvax-test--parse (kremvax-test--json "show-my-mention"))) 0)))
+    (should (equal (kremvax--post-words post) "\"@nooga ✓ and @nobody, hello. @Don Knuth, @mara?\"")))
   (should (equal (kremvax--post-words `((body . "> only a quote") (created_at . 1000)))
                  (format-time-string "of %Y-%m-%d %H:%M" 1000))))
 
@@ -2700,7 +2855,7 @@ trusted, trusted through others, and not trusted."
                          "   Secret key   /home/carol/.local/share/kremvax/secret.key: keep a backup, and never share it"
                          "   Config       /home/carol/.config/kremvax/config.toml"
                          "   Relays       wss://nos.lol, wss://relay.primal.net"
-                         (concat "   Kremvax      0.1.0-alpha.8, "
+                         (concat "   Kremvax      0.1.0-alpha.20, "
                                  (abbreviate-file-name kremvax-program))
                          (concat "   kremvax.el   " kremvax-version)
                          "People you trust (✓), on your public trust list")))
@@ -2720,11 +2875,9 @@ trusted, trusted through others, and not trusted."
     (kremvax-test--find "Secret key")
     (should-error (kremvax-people-copy-npub) :type 'user-error)))
 
-(ert-deftest kremvax-test-people-you-alpha-8 ()
+(ert-deftest kremvax-test-people-you-no-name-no-relays ()
   (kremvax-test--with-stand-in
-    (kremvax-test--reply
-     "whoami"
-     "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\"}")
+    (kremvax-test--reply "whoami" (kremvax-test--json "whoami"))
     (kremvax-test--reply
      "profile"
      "{\"pubkey\":\"0582e57a\",\"npub\":\"npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6\",\"name\":null,\"display_name\":null,\"about\":null,\"picture\":null}")
@@ -2737,8 +2890,8 @@ trusted, trusted through others, and not trusted."
     (should (equal (seq-take (cdr (kremvax-test--lines)) 5)
                    '("   Name         none yet"
                      "   Public key   npub1qkpw273d92g0mkc0n6x3lg9wcy9mqjcszunj5akr5sw94l5kf58sggkev6"
-                     "   Secret key   Kremvax 0.1.0-alpha.9 or later says where"
-                     "   Config       Kremvax 0.1.0-alpha.9 or later says where"
+                     "   Secret key   /home/carol/.local/share/kremvax/secret.key: keep a backup, and never share it"
+                     "   Config       /home/carol/.config/kremvax/config.toml"
                      "   Relays       none yet: `kremvax relay add URL' in a terminal adds one")))))
 
 (ert-deftest kremvax-test-people-you-redraws ()
@@ -2754,7 +2907,7 @@ trusted, trusted through others, and not trusted."
   (kremvax-test--with-stand-in
     (kremvax-test--reply "version" (kremvax-test--json "version"))
     (should (equal (kremvax-test--messages (kremvax-version))
-                   (list (format "kremvax.el %s, Kremvax 0.1.0-alpha.8, %s"
+                   (list (format "kremvax.el %s, Kremvax 0.1.0-alpha.20, %s"
                                  kremvax-version (abbreviate-file-name kremvax-program)))))
     (should (equal (kremvax-test--calls) '("--json version")))))
 

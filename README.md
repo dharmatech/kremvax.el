@@ -6,11 +6,11 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha5 is the whole of the first version:
-the groups you follow, a group's threads, reading a thread, trusting
-and muting, writing, Browse, and People. It also says who you are,
-where your secret key is, and which Kremvax it runs. Kremvax itself is
-alpha too, so expect changes. See [the design](docs/design.md).
+**Alpha.** Version 0.1.0-alpha6 is the whole of the first version (the
+groups you follow, a group's threads, reading a thread, trusting and
+muting, writing, Browse, and People), with mentions, the first of the
+features Kremvax has gained since. Kremvax itself is alpha too, so
+expect changes. See [the design](docs/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -39,6 +39,8 @@ Kremvax, in Rust.
   reading mode. Runs of posts by people you don't know fold into one
   line, a muted person's post keeps its place as one line, and the
   posts you hadn't read say `new`. Replies wrap under their own post.
+  Someone a post mentions shows by name, such as `@nooga ✓`, and `W`
+  there copies their `npub`.
 - **Trust and mute** on the post at point, or the thread on the line:
   `t` to trust its author, `x` to mark them as someone you don't
   trust, `m` to mute them, and `M` to mute the thread. Pressed again,
@@ -50,6 +52,10 @@ Kremvax, in Rust.
   `C-c C-k` throws it away. Your post shows at once, says `not sent
   yet` until a sync sends it, and a sync starts as soon as you send.
   `C` deletes a post of yours, as Gnus cancels an article.
+- **Mentioning people:** in a draft, `@nooga` mentions the nooga you
+  trust, and a pasted `npub` mentions anyone. They are told, whatever
+  groups they follow. After you send, kremvax.el says whom you
+  mentioned, and which names matched nobody you trust.
 - **Browse,** with `B`: every group seen on your relays, as a tree of
   names such as `comp.lang.lisp`, with the threads and posts of the
   last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
@@ -76,7 +82,7 @@ in its header line.
 ## What you need
 
 - **Emacs 29.1 or later.**
-- **Kremvax 0.1.0-alpha.8 or later,** for its command-line tool
+- **Kremvax 0.1.0-alpha.20 or later,** for its command-line tool
   `kremvax`. On Linux, with a 64-bit Intel or AMD computer, download
   `kremvax-VERSION-linux-x86_64.tar.gz` from Kremvax's
   [releases page](https://github.com/dharmatech/kremvax/releases),
@@ -170,8 +176,7 @@ secret half in a file named `secret.key`, which only you can read:
 
 The You section at the top of People (`T`) says where yours is, and
 so does `M-x kremvax-whoami`, in one line. Right after kremvax.el makes
-your identity, the groups buffer says so too. All three need Kremvax
-0.1.0-alpha.9 or later to know where the file is.
+your identity, the groups buffer says so too.
 
 The file holds your `nsec1…` key on one line, the form other Nostr
 clients take, so you can use the same identity there. Whoever has it

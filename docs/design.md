@@ -17,7 +17,8 @@ semantics. People are welcome to fork it, or to write a native Elisp
 client or a Gnus backend (`nnkremvax`).
 
 The contract it relies on is `docs/json-output.md` in the main
-repository (Kremvax 0.1.0-alpha.8 or later).
+repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
+2026-12-24).
 
 ## Summary
 
@@ -142,6 +143,9 @@ leaves to the front end:
   copied text has no indentation in it. Links are clickable
   (`goto-address`), and `>` quotes and `` `code` `` get faces of their
   own; no other Markdown.
+- **Mentions** show by name, such as `@nooga ✓`, in place of their
+  `nostr:` link, with how you stand with the person in a tooltip
+  (added 2026-12-24; see [mentions.md](mentions.md)).
 
 Opening a thread marks all of it read, as `kremvax show` does (the GUI
 marks posts as they scroll into view).
@@ -162,7 +166,7 @@ marks posts as they scroll into view).
 | `x` | Don't trust the author, or undo it (asks if you trust them yourself) |
 | `m`, `M` | Mute or unmute the author, the thread |
 | `C` | Delete your own post (asks), as Gnus cancels an article |
-| `w`, `W` | Copy the post's id, the author's `npub` |
+| `w`, `W` | Copy the post's id, the author's `npub`; on a mention, `W` copies that of the person mentioned |
 | `/`, `g`, `?` | As in groups; after a sync the thread reloads if it has new posts |
 | `q` | Back to the threads |
 
@@ -199,6 +203,10 @@ for a new thread), or else at the end, below the quote for a reply.
 - A `draft` error (an empty subject, say), or any other, leaves the
   buffer open with the message: `Not sent: a new thread needs a
   subject`.
+- `@nooga` in a draft mentions the nooga you trust, and a pasted `npub`
+  anyone. Kremvax finds them; the echo area says whom the post
+  mentions, and, after the sync, which `@words` named nobody you trust
+  (added 2026-12-24; see [mentions.md](mentions.md)).
 - `C-c C-k` throws the draft away, asking first if you wrote anything.
 - `C` in a thread deletes your own post at point with `delete POST
   --yes`, after asking, and syncs as after posting. It refuses someone
@@ -435,13 +443,14 @@ as a format string.
 
 1. Finds `kremvax-program`. If it isn't there, says how to install
    Kremvax and how to set the variable.
-2. Runs `kremvax version --json` once per session. Unless `features`
-   lists `json`, it stops with "kremvax.el needs Kremvax
-   0.1.0-alpha.8 or later", and what the program said.
-3. Runs `profile`. `not_initialized` offers `init`, as above. With
-   Kremvax 0.1.0-alpha.9 or later, `init` gives `secret_key_file`, and
-   the groups buffer says where the new key is until you subscribe to
-   a group or start again (added 2026-12-19, for kremvax.el#1).
+2. Runs `kremvax version --json` once per session. Unless `version` is
+   0.1.0-alpha.20 or later, it stops with "Kremvax 0.1.0-alpha.20 or
+   later is needed", and which one it found (since 2026-12-24; until
+   then, 0.1.0-alpha.8 would do).
+3. Runs `profile`. `not_initialized` offers `init`, as above. `init`
+   gives `secret_key_file`, and the groups buffer says where the new
+   key is until you subscribe to a group or start again (added
+   2026-12-19, for kremvax.el#1).
 4. Shows the groups, and starts a sync in the background.
 
 ## 4. Customization

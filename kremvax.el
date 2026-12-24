@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha5
+;; Version: 0.1.0-alpha6
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -34,7 +34,7 @@
 ;; no Nostr code of its own: trust, reading modes and what to hide are
 ;; all decided by `kremvax', and only drawn here.
 ;;
-;; It needs Kremvax 0.1.0-alpha.8 or later.  Start with M-x kremvax.
+;; It needs Kremvax 0.1.0-alpha.20 or later.  Start with M-x kremvax.
 ;; M-x kremvax-whoami says who you are, and where your secret key is;
 ;; People (T) has the rest.  M-x kremvax-version says which versions of
 ;; kremvax.el and Kremvax are running.
@@ -119,7 +119,7 @@ next sync."
 (defface kremvax-subscribed '((t :inherit success))
   "Face for \"subscribed\" on the groups you follow, in Browse.")
 
-(defconst kremvax-minimum-version "0.1.0-alpha.8"
+(defconst kremvax-minimum-version "0.1.0-alpha.20"
   "The first Kremvax release this package works with.")
 
 (defconst kremvax-version (package-get-version)
@@ -334,28 +334,39 @@ with the error if it failed."
   "The npub of the identity \\[kremvax] just made, if it made one.")
 
 (defvar kremvax--new-key-file nil
-  "Where the identity \\[kremvax] just made keeps its secret key.
-Nil if it made none, or if Kremvax is older than 0.1.0-alpha.9 and
-didn't say.")
+  "Where the identity \\[kremvax] just made keeps its secret key, or nil.")
+
+(defun kremvax--version-list (version)
+  "VERSION, such as \"0.1.0-alpha.20\", as a list that Emacs can compare.
+Nil if it isn't like that."
+  (ignore-errors
+    (version-to-list
+     (replace-regexp-in-string "\\(-[a-z]+\\)\\.\\([0-9]+\\)\\'" "\\1\\2" version))))
 
 (defun kremvax--check-version ()
-  "Make sure `kremvax-program' is a Kremvax that has `--json'."
+  "Make sure `kremvax-program' is a Kremvax recent enough.
+One whose version can't be read is taken to be."
   (let ((program (kremvax--program)))
     (unless (equal program kremvax--checked-program)
       (pcase-let* ((`(,status ,output ,errors) (kremvax--call '("version")))
                    (version (ignore-errors
-                              (kremvax--parse '("version") status output errors))))
-        (unless (and (consp version)
-                     (seq-contains-p (alist-get 'features version) "json"))
+                              (kremvax--parse '("version") status output errors)))
+                   (number (and (consp version) (alist-get 'version version))))
+        (unless (stringp number)
           (user-error "Kremvax %s or later is needed, and `%s --json version' printed: %s"
                       kremvax-minimum-version program
                       (kremvax--clean-line (kremvax--first-line errors output))))
+        (when-let* ((found (kremvax--version-list number)))
+          (when (version-list-< found (kremvax--version-list kremvax-minimum-version))
+            (user-error "Kremvax %s or later is needed, and %s is %s: update Kremvax, then try again"
+                        kremvax-minimum-version (abbreviate-file-name program)
+                        (kremvax--clean-line number))))
         (setq kremvax--checked-program program)
         (setq kremvax--version version)))))
 
 (defun kremvax--program-version ()
   "Return Kremvax's version and where its program is, in one line.
-Such as \"0.1.0-alpha.9, ~/.cargo/bin/kremvax\".  Call it after
+Such as \"0.1.0-alpha.20, ~/.cargo/bin/kremvax\".  Call it after
 `kremvax--check-version'."
   (format "%s, %s"
           (kremvax--clean-line (or (alist-get 'version kremvax--version) "unknown"))
@@ -448,21 +459,16 @@ was found, since another may come first on your PATH."
   "Say who you are on Kremvax, and where your secret key is, in one line.
 People, \\[kremvax-people], shows your whole npub, with \\<kremvax-people-mode-map>\\[kremvax-people-copy-npub] to copy it, and the rest.
 Whoever has your secret key can post as you: keep a backup of it,
-and never share it.  Kremvax 0.1.0-alpha.9 or later says where it is."
+and never share it."
   (interactive)
   (kremvax--with-errors
     (kremvax--check-version)
     (let* ((me (kremvax--run "whoami"))
            (name (kremvax--clean-line (alist-get 'name (kremvax--run "profile"))))
-           (npub (kremvax--short-npub (alist-get 'npub me)))
-           (key-file (alist-get 'secret_key_file me)))
-      (message "%s"
-               (concat "You are "
-                       (if (seq-empty-p name) npub (format "%s (%s)" name npub))
-                       "; "
-                       (if key-file
-                           (format "secret key in %s" (abbreviate-file-name key-file))
-                         "Kremvax 0.1.0-alpha.9 or later says where your secret key is"))))))
+           (npub (kremvax--short-npub (alist-get 'npub me))))
+      (message "You are %s; secret key in %s"
+               (if (seq-empty-p name) npub (format "%s (%s)" name npub))
+               (abbreviate-file-name (alist-get 'secret_key_file me))))))
 
 ;;;; Syncing and scanning
 
@@ -477,6 +483,11 @@ and never share it.  Kremvax 0.1.0-alpha.9 or later says where it is."
 
 (defvar kremvax--sync-status nil
   "How the last sync of this session went, for header lines.")
+
+(defvar kremvax--sync-notes nil
+  "What to say after the next sync's own message, the oldest first.
+The sync that sends a post replaces the message about the post before
+there is time to read it, so a warning about the post goes here.")
 
 (defvar kremvax--scan-process nil
   "The `kremvax browse --scan' running in the background, if any.")
@@ -595,12 +606,20 @@ area still says how the command that ended went."
         (kremvax--scans-waiting
          (kremvax--scan-start (pop kremvax--scans-waiting)))))
 
+(defun kremvax--sync-message (text)
+  "Say TEXT, how a sync went, and then `kremvax--sync-notes'.
+The notes are kept while another sync waits for this one to end,
+since its message replaces this one."
+  (message "%s" (string-join (cons text kremvax--sync-notes) ".  "))
+  (unless kremvax--sync-again
+    (setq kremvax--sync-notes nil)))
+
 (defun kremvax--sync-done (report)
   "Tell what happened in the sync REPORT, and redraw the Kremvax buffers."
   (setq kremvax--sync-status (format-time-string "synced %H:%M"))
   (kremvax--write-sync-details (alist-get 'relays report) (alist-get 'unsent report))
   (kremvax--refresh-all)
-  (message "%s" (kremvax--sync-summary report))
+  (kremvax--sync-message (kremvax--sync-summary report))
   (kremvax--background-ended))
 
 (defun kremvax--sync-failed (err)
@@ -608,7 +627,7 @@ area still says how the command that ended went."
   (setq kremvax--sync-status (format-time-string "sync failed %H:%M"))
   (when (equal (kremvax--error-kind err) "unreached")
     (kremvax--write-sync-details (alist-get 'relays (kremvax--error-data err)) nil))
-  (message "Sync failed: %s" (kremvax--describe-error err))
+  (kremvax--sync-message (concat "Sync failed: " (kremvax--describe-error err)))
   (kremvax--background-ended))
 
 (defun kremvax--scan-what (prefix)
@@ -1016,6 +1035,51 @@ name of a person you trust but another key.  Each mark has a tooltip."
                                                 " you trust: the same name, another key")))))
      " ")))
 
+(defun kremvax--name-in-text (person)
+  "PERSON's name and how you stand with them, to go in a sentence.
+The name is followed by ✓ if you trust them, directly or through
+others, or ✗ if you don't trust them.  A copy of the name of someone
+you trust is spelled out, since a lone ! would read as punctuation."
+  (let ((name (kremvax--person-name person)))
+    (concat (propertize name 'face 'kremvax-author)
+            (cond ((alist-get 'distrusted person)
+                   (propertize " ✗" 'face 'kremvax-distrusted))
+                  ((alist-get 'trusted person)
+                   (propertize " ✓" 'face 'kremvax-trusted)))
+            (and (alist-get 'shares_trusted_name person)
+                 (propertize (format " (not the %s you trust)" name)
+                             'face 'kremvax-namesake)))))
+
+(defun kremvax--mention-help (person)
+  "The tooltip of a mention of PERSON: their key, and how you stand with them."
+  (let ((name (kremvax--person-name person))
+        (path (kremvax--trust-path person)))
+    (concat (kremvax--who person)
+            (cond ((alist-get 'distrusted person) ".  You don't trust them")
+                  (path (format ".  Trusted through others: you → %s → %s" path name))
+                  ((alist-get 'trusted person) ".  You trust them"))
+            (and (alist-get 'shares_trusted_name person)
+                 (format ".  Not the %s you trust: the same name, another key" name)))))
+
+(defun kremvax--name-mentions (body mentions)
+  "BODY with the links that mention people replaced by the people's names.
+MENTIONS are a post's, from `kremvax show', in order.  They count the
+characters of BODY as it was written, so BODY must not be cleaned
+yet.  The property `kremvax-mention' of each name is the person."
+  (let ((parts nil)
+        (at 0))
+    (seq-doseq (mention mentions)
+      (let ((person (alist-get 'person mention)))
+        (push (substring body at (alist-get 'start mention)) parts)
+        (push (propertize (concat (propertize "@" 'face 'kremvax-author)
+                                  (kremvax--name-in-text person))
+                          'kremvax-mention person
+                          'help-echo (kremvax--mention-help person))
+              parts)
+        (setq at (alist-get 'end mention))))
+    (push (substring body at) parts)
+    (apply #'concat (nreverse parts))))
+
 (defun kremvax--person-cell (person width)
   "Return PERSON's name and trust mark, cut or padded to WIDTH columns.
 The name is cut first, so that the marks stay."
@@ -1392,6 +1456,10 @@ post shows at once, and says not sent yet until a sync sends it.
 \\[kremvax-delete-post] deletes your own post at point, after asking, as Gnus
 cancels an article.
 
+Someone a post mentions shows as @ and their name, with ✓ if you
+trust them.  \\[kremvax-thread-copy-npub] on a mention copies that person's npub, and
+anywhere else in the post, its author's.
+
 \\{kremvax-thread-mode-map}"
   :interactive nil
   (setq-local kremvax--refresh #'kremvax--thread-draw)
@@ -1453,9 +1521,10 @@ Return a hash table from post id to the new subject."
           (puthash id own changed))))
     changed))
 
-(defun kremvax--body-text (body)
+(defun kremvax--body-text (body &optional mentions)
   "BODY, a post's text, cleaned and with faces for quotes and code.
-A null BODY is a deleted post."
+MENTIONS, the people it mentions, are shown by name.  A null BODY is
+a deleted post."
   (if (null body)
       (propertize "(deleted)" 'face 'kremvax-hidden)
     (let ((fenced nil))
@@ -1466,14 +1535,19 @@ A null BODY is a deleted post."
            (setq fenced (not fenced))
            (propertize line 'face 'kremvax-hidden))
           (fenced (propertize line 'face 'kremvax-code))
-          ((string-prefix-p ">" line) (propertize line 'face 'kremvax-quote))
+          ((string-prefix-p ">" line)
+           ;; Under the faces of the people it mentions.
+           (add-face-text-property 0 (length line) 'kremvax-quote t line)
+           line)
           (t (let ((start 0))
                (while (string-match "`[^`\n]+`" line start)
                  (add-face-text-property (match-beginning 0) (match-end 0)
                                          'kremvax-code nil line)
                  (setq start (match-end 0))))
              line)))
-       (split-string (string-trim-right (kremvax--clean body)) "\n")
+       (split-string (string-trim-right
+                      (kremvax--clean (kremvax--name-mentions body mentions)))
+                     "\n")
        "\n"))))
 
 (defun kremvax--indent (depth &optional more)
@@ -1519,7 +1593,8 @@ TOGGLE, if non-nil, is the note for a muted post that can fold again."
         (insert (propertize (concat "Subject: " (kremvax--clean-line subject))
                             'face 'kremvax-subject)
                 "\n"))
-      (insert (kremvax--body-text (alist-get 'body post)) "\n\n")
+      (insert (kremvax--body-text (alist-get 'body post) (alist-get 'mentions post))
+              "\n\n")
       (add-text-properties body-start (point)
                            (list 'line-prefix (kremvax--indent depth 2)
                                  'wrap-prefix (kremvax--indent depth 2))))
@@ -1710,13 +1785,15 @@ marks it read."
     (message "Copied the post's id, %s" id)))
 
 (defun kremvax-thread-copy-npub ()
-  "Copy the npub of the author of the post at point."
+  "Copy the npub of the author of the post at point.
+On a mention, copy that of the person it mentions."
   (interactive nil kremvax-thread-mode)
-  (let* ((author (alist-get 'author (or (kremvax--post-at-point)
-                                        (user-error "No post here"))))
-         (npub (alist-get 'npub author)))
+  (let* ((person (or (get-text-property (point) 'kremvax-mention)
+                     (alist-get 'author (or (kremvax--post-at-point)
+                                            (user-error "No post here")))))
+         (npub (alist-get 'npub person)))
     (kill-new npub)
-    (message "Copied %s's npub, %s" (kremvax--person-name author) npub)))
+    (message "Copied %s's npub, %s" (kremvax--person-name person) npub)))
 
 (defun kremvax--unread-threads (data)
   "The ids of the threads with unread posts in DATA, from `kremvax threads'.
@@ -2158,6 +2235,10 @@ text; start a line with > to quote.  A new thread has a Group header,
 which says where it goes, and a Subject.  A reply has only a Subject,
 which you may change, and goes to the group of its thread.
 
+To mention someone you trust, write @ and their name, such as @nooga;
+to mention anyone else, paste their npub.  They are told, whatever
+groups they follow, unless it is in a quote or in code.
+
 \\<kremvax-compose-mode-map>\\[kremvax-compose-send] sends the draft and closes it.  Your post shows at once in
 the Kremvax buffers, and says not sent yet until a sync sends it to
 your relays; one starts at once when `kremvax-sync-after-post' is
@@ -2286,19 +2367,49 @@ thread list, in the buffer and in each window showing it."
   "The key for `kremvax-sync' in the Kremvax buffers, for messages."
   (substitute-command-keys "\\<kremvax-groups-mode-map>\\[kremvax-sync]"))
 
-(defun kremvax--sent (what)
-  "Say that WHAT was posted, then sync to send it.
-Without `kremvax-sync-after-post', say that it goes with the next sync."
+(defun kremvax--and-list (words)
+  "WORDS as \"a\", \"a and b\" or \"a, b and c\"."
+  (if (cdr words)
+      (concat (string-join (butlast words) ", ") " and " (car (last words)))
+    (or (car words) "")))
+
+(defun kremvax--mentioning (posted)
+  "Whom POSTED, from `kremvax post' or `kremvax reply', mentions, or \"\"."
+  (let ((people (append (alist-get 'mentioned posted) nil)))
+    (if people
+        (concat ", mentioning " (kremvax--and-list (mapcar #'kremvax--name-in-text people)))
+      "")))
+
+(defun kremvax--unmatched-note (posted)
+  "A note on the @words of POSTED that named nobody you trust, or nil."
+  (let ((words (mapcar (lambda (word) (concat "@" (kremvax--clean-line word)))
+                       (alist-get 'unmatched posted))))
+    (when words
+      (concat (kremvax--and-list words)
+              (if (cdr words)
+                  " aren't anyone you trust, so they stayed text: paste their npubs to mention them"
+                " isn't anyone you trust, so it stayed text: paste their npub to mention them")))))
+
+(defun kremvax--sent (what &optional note)
+  "Say that WHAT was posted, then sync to send it, and say NOTE after that.
+Without `kremvax-sync-after-post', say that it goes with the next
+sync, and NOTE, in one message."
   (if kremvax-sync-after-post
-      (kremvax-sync (concat what "; syncing to send it"))
-    (message "%s; it goes to your relays with the next sync (%s)"
-             what (kremvax--global-sync-key))))
+      (progn
+        (when note
+          (setq kremvax--sync-notes (append kremvax--sync-notes (list note))))
+        (kremvax-sync (concat what "; syncing to send it")))
+    (message "%s; it goes to your relays with the next sync (%s)%s"
+             what (kremvax--global-sync-key) (if note (concat ".  " note) ""))))
 
 (defun kremvax-compose-send ()
   "Send this draft, close it, and redraw the Kremvax buffers.
 The post is kept here and shows at once, and goes to your relays with
 the next sync, which starts now if `kremvax-sync-after-post' is set.
-If Kremvax can't post the draft, it says why, and the draft stays."
+If Kremvax can't post the draft, it says why, and the draft stays.
+
+Say whom the post mentions, and once the sync ends, which @words named
+nobody you trust and stayed text."
   (interactive nil kremvax-compose-mode)
   (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
          (posted (condition-case err
@@ -2313,10 +2424,12 @@ If Kremvax can't post the draft, it says why, and the draft stays."
     (kremvax--close-draft)
     (kremvax--refresh-all)
     (kremvax--show-posted posted)
-    (kremvax--sent (if (alist-get 'parent posted)
-                       (format "Posted your reply in \"%s\"" subject)
-                     (format "Posted \"%s\" in %s" subject
-                             (kremvax--clean-line (alist-get 'group posted)))))))
+    (kremvax--sent (concat (if (alist-get 'parent posted)
+                               (format "Posted your reply in \"%s\"" subject)
+                             (format "Posted \"%s\" in %s" subject
+                                     (kremvax--clean-line (alist-get 'group posted))))
+                           (kremvax--mentioning posted))
+                   (kremvax--unmatched-note posted))))
 
 (defun kremvax-compose-kill ()
   "Throw this draft away, asking first if you wrote anything in it."
@@ -2331,7 +2444,10 @@ If Kremvax can't post the draft, it says why, and the draft stays."
   "The start of POST's own words, to tell which post it is.
 Quoted lines are left out, and so is a line such as \"Kaz Ito wrote:\"
 before them.  A post that only quotes is told by its time instead."
-  (let* ((lines (split-string (or (alist-get 'body post) "") "\n"))
+  (let* ((lines (split-string (substring-no-properties
+                               (kremvax--name-mentions (or (alist-get 'body post) "")
+                                                       (alist-get 'mentions post)))
+                              "\n"))
          (own (seq-remove #'string-blank-p
                           (seq-keep (lambda (pair)
                                       (let ((line (car pair)) (next (cadr pair)))
@@ -2927,20 +3043,15 @@ TEXT is given to `substitute-command-keys', so it writes \\=\\=' for '."
   (let* ((me (alist-get 'whoami kremvax--people-you))
          (name (kremvax--clean-line (alist-get 'name (alist-get 'profile kremvax--people-you))))
          (relays (append (alist-get 'relays (alist-get 'relays kremvax--people-you)) nil))
-         (key-file (alist-get 'secret_key_file me))
-         (config-file (alist-get 'config_file me))
-         (newer "Kremvax 0.1.0-alpha.9 or later says where")
          (field (lambda (label value &rest properties)
                   (insert (apply #'propertize (format "   %-11s  %s" label value) properties)
                           "\n"))))
     (funcall field "Name" (if (seq-empty-p name) "none yet" name))
     (funcall field "Public key" (alist-get 'npub me)
              'kremvax-people-item me 'kremvax-people-you t)
-    (funcall field "Secret key"
-             (if key-file
-                 (concat (abbreviate-file-name key-file) ": keep a backup, and never share it")
-               newer))
-    (funcall field "Config" (if config-file (abbreviate-file-name config-file) newer))
+    (funcall field "Secret key" (concat (abbreviate-file-name (alist-get 'secret_key_file me))
+                                        ": keep a backup, and never share it"))
+    (funcall field "Config" (abbreviate-file-name (alist-get 'config_file me)))
     (funcall field "Relays" (if relays
                                 (mapconcat #'kremvax--clean-line relays ", ")
                               "none yet: `kremvax relay add URL' in a terminal adds one"))
