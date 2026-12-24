@@ -507,10 +507,11 @@ runs, the Kremvax buffers show `Kremvax[sync]` or `Kremvax[scan]` in
 the mode line (`mode-line-process`). When a sync ends,
 the echo area says what happened ("Synced: 12 new posts or updates, 1
 sent.  2 new replies to you.  1 of your posts has new likes", or how many
-relays weren't reached; with no groups followed, that only replies to you
+relays weren't reached, didn't take what was sent, or caught up with what
+they had missed; with no groups followed, that only replies to you
 and likes of your posts were fetched), the full report goes to `*kremvax sync*`
-(each relay, and anything not sent), and the open Kremvax buffers
-redraw. When a scan ends, the echo area says how many new posts or
+(each relay, what it still lacks and why, and anything not sent), and the
+open Kremvax buffers redraw. When a scan ends, the echo area says how many new posts or
 profiles it stored, and names each relay that wasn't reached, with its
 problem. Reading while a sync runs is safe: reads made during a
 `browse --scan` all succeeded.
@@ -537,6 +538,14 @@ open thread alone, since showing it again would mark its new posts read;
 the header line counts them, and `g` shows them. A failure shows only in
 the header lines. Pressing `g` while it runs makes it a sync like any other
 (added 2026-12-24; see [timed-sync.md](timed-sync.md)).
+
+`M-x kremvax-sync-details` shows that report. What each relay lacks, and
+what no relay has yet, are from `kremvax outbox`, which runs after each
+sync: `sync` itself doesn't say that a relay refused a post. A relay that
+was connected but accepted fewer items than were sent didn't take them
+all. One that lacks nothing and accepted more than were sent has caught
+up. `g` there syncs (added 2026-12-24; see
+[missed-relays.md](missed-relays.md)).
 
 **Text from other people** (names, subjects, bodies) is cleaned before
 it's inserted, as the CLI's text output cleans it: control characters
@@ -673,7 +682,7 @@ Decided 2026-12-18, when building phase 8, all as recommended:
   name: the CLI does these (`init --import`, `relay add`, `profile
   set`).
 - The outbox as a screen of its own; `*kremvax sync*` shows anything
-  not sent.
+  not sent, and what each relay lacks (since 2026-12-24).
 - Images, and Markdown beyond quotes, code and links.
 - Read marks the CLI doesn't have: mark unread, catch up a group.
 - A Gnus backend or Nostr in Elisp: left for the community, and named

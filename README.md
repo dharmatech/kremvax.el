@@ -6,12 +6,12 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha10 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha11 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with the first four of the
-features Kremvax has gained since: mentions, replies to you, likes, and
-likes of your posts. Kremvax itself is alpha too, so expect changes. See
-[the design](docs/design/design.md).
+muting, writing, Browse, and People), with the first five of the
+features Kremvax has gained since: mentions, replies to you, likes, likes
+of your posts, and relays that missed a post. Kremvax itself is alpha too,
+so expect changes. See [the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -95,6 +95,10 @@ Kremvax, in Rust.
   With `(setq kremvax-sync-interval 5)` in your init file, it also syncs
   every five minutes. Such a sync speaks up only when it brings new
   replies, mentions or likes for you, and only once you pause.
+- **Relays that missed a post:** when one of your relays is down, or
+  refuses what you wrote while another takes it, the sync says so, and
+  says when a relay has caught up. `M-x kremvax-sync-details` shows what
+  each relay still lacks, and why. Kremvax keeps offering it for a week.
 
 Press `?` in any Kremvax buffer for its keys; a draft shows its own
 in its header line.

@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha10
+;; Version: 0.1.0-alpha11
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -167,6 +167,12 @@ bidirectional controls, as `kremvax' takes out of its own text output.")
 (defun kremvax--clean-line (text)
   "TEXT cleaned and made one line, for names, groups and subjects."
   (and text (replace-regexp-in-string "[\t\n]+" " " (kremvax--clean text) t t)))
+
+(defun kremvax--sentence (text)
+  "TEXT with its first letter as a capital, and the rest as it is."
+  (if (string-empty-p text)
+      text
+    (concat (upcase (substring text 0 1)) (substring text 1))))
 
 (defun kremvax--count (n word)
   "N and WORD, with an s on WORD unless N is 1."
@@ -626,18 +632,50 @@ A mention here is a post that only mentions you."
     (1 "1 of your posts has new likes")
     (posts (format "%d of your posts have new likes" posts))))
 
-(defun kremvax--sync-summary (report)
+(defun kremvax--outbox ()
+  "What `kremvax outbox' prints, or nil if it fails.
+Its items are what no relay has yet, and `missed' lists the relays
+that lack something another relay has."
+  (ignore-errors
+    (kremvax--run "outbox")))
+
+(defun kremvax--missed-by (relay outbox)
+  "The entry of OUTBOX for what RELAY still lacks, or nil if nothing.
+RELAY is one of those in a sync's report."
+  (seq-find (lambda (missed)
+              (equal (alist-get 'relay missed) (alist-get 'url relay)))
+            (alist-get 'missed outbox)))
+
+(defun kremvax--caught-up (relay sent outbox)
+  "How much RELAY took of what it had missed, or 0 if it still lacks any.
+SENT is how many items the sync sent, and OUTBOX what is left.  A
+relay that lacks nothing took all of those, so whatever it accepted
+beyond them is what it had missed."
+  (if (or (null outbox) (kremvax--missed-by relay outbox))
+      0
+    (max 0 (- (or (alist-get 'accepted relay) 0) sent))))
+
+(defun kremvax--sync-summary (report &optional outbox)
   "What the sync REPORT brought, for the echo area.
 It counts the replies to you, and your posts with new likes, rather
 than naming people, since anyone can write or like a post, under any
 name.  The updates it counts are profiles, likes, and requests to
-delete a post or a like."
+delete a post or a like.
+OUTBOX, from `kremvax--outbox', tells which relays caught up."
   (let* ((relays (alist-get 'relays report))
          (new (seq-reduce (lambda (sum relay) (+ sum (or (alist-get 'new relay) 0)))
                           relays 0))
          (sent (length (alist-get 'sent report)))
          (unsent (length (alist-get 'unsent report)))
          (unreached (seq-count (lambda (relay) (not (alist-get 'connected relay)))
+                               relays))
+         ;; REPORT gives no problem for these: only what they accepted.
+         (untaken (seq-count (lambda (relay)
+                               (and (alist-get 'connected relay)
+                                    (< (or (alist-get 'accepted relay) 0) sent)))
+                             relays))
+         (caught-up (seq-count (lambda (relay)
+                                 (> (kremvax--caught-up relay sent outbox) 0))
                                relays)))
     (string-join
      (delq nil
@@ -652,7 +690,16 @@ delete a post or a like."
                     (if (> unreached 0)
                         (format ", %s not reached" (kremvax--count unreached "relay"))
                       "")
-                    (if (> (+ unsent unreached) 0) " (M-x kremvax-sync-details)" ""))
+                    (if (> untaken 0)
+                        (format ", %s didn't take %s" (kremvax--count untaken "relay")
+                                (if (= sent 1) "it" "them all"))
+                      "")
+                    (if (> caught-up 0)
+                        (format ", %s caught up" (kremvax--count caught-up "relay"))
+                      "")
+                    (if (> (+ unsent unreached untaken) 0)
+                        " (M-x kremvax-sync-details)"
+                      ""))
             (kremvax--new-for-you report)
             (kremvax--newly-liked report)
             ;; A sync asks only about the groups you follow, so that
@@ -662,13 +709,17 @@ delete a post or a like."
                  "You follow no groups, so only replies to you and likes of your posts were fetched")))
      ".  ")))
 
-(defun kremvax--write-sync-details (relays unsent &optional problem)
-  "Write what each of RELAYS did, and the UNSENT items, to *kremvax sync*.
+(defun kremvax--write-sync-details (relays sent outbox &optional problem)
+  "Write what each of RELAYS did, and still lacks, to *kremvax sync*.
+SENT is how many items the sync sent.  OUTBOX, from `kremvax--outbox',
+has what each relay lacks, and what no relay has yet.
 PROBLEM is what went wrong, if no relay was asked."
   (with-current-buffer (get-buffer-create "*kremvax sync*")
     (unless (derived-mode-p 'special-mode)
-      (special-mode))
-    (let ((inhibit-read-only t))
+      (special-mode)
+      (setq-local revert-buffer-function (lambda (&rest _) (kremvax-sync))))
+    (let ((inhibit-read-only t)
+          (untaken nil))
       (erase-buffer)
       (insert (format-time-string "Sync of %Y-%m-%d %H:%M:%S\n\n"))
       (when problem
@@ -688,12 +739,28 @@ PROBLEM is what went wrong, if no relay was asked."
         (let ((invalid (or (alist-get 'invalid relay) 0)))
           (when (> invalid 0)
             (insert (format "  dropped %s (bad signature, future date, or not what was asked for)\n"
-                            (kremvax--count invalid "event"))))))
-      (unless (seq-empty-p unsent)
+                            (kremvax--count invalid "event")))))
+        (let ((caught-up (kremvax--caught-up relay sent outbox)))
+          (when (> caught-up 0)
+            (insert (format "  took %d of your posts or updates that it had missed\n"
+                            caught-up))))
+        (when-let* ((missed (kremvax--missed-by relay outbox)))
+          (let ((why (alist-get 'last_error missed)))
+            (insert (format "  still lacks %d of your posts or updates%s\n"
+                            (alist-get 'items missed)
+                            (if why "" ", which it gets once it is reached")))
+            (when why
+              (setq untaken t)
+              (insert "  last problem: " (kremvax--clean-line why) "\n")))))
+      (unless (seq-empty-p (alist-get 'items outbox))
         (insert "\nNot sent yet; tried again at the next sync:\n")
-        (seq-doseq (item unsent)
-          (insert "  " (substring (alist-get 'id item) 0 8) ": "
-                  (kremvax--clean-line (alist-get 'error item)) "\n")))
+        (seq-doseq (item (alist-get 'items outbox))
+          (insert "  " (kremvax--sentence (kremvax--clean-line (alist-get 'description item))) "\n")
+          (when-let* ((why (alist-get 'last_error item)))
+            (insert "    " (kremvax--clean-line why) "\n"))))
+      (when untaken
+        (insert "\nA relay that didn't take something is asked again after a day, for a week.\n"
+                "If it never does, `kremvax relay remove URL' in a terminal removes it.\n"))
       (set-buffer-modified-p nil)
       (goto-char (point-min)))))
 
@@ -721,13 +788,15 @@ since its message replaces this one."
   "Tell what happened in the sync REPORT, and redraw the Kremvax buffers.
 If nobody asked for the sync, that waits for a pause."
   (setq kremvax--sync-status (format-time-string "synced %H:%M"))
-  (kremvax--write-sync-details (alist-get 'relays report) (alist-get 'unsent report))
-  (if kremvax--sync-quiet
-      (progn
-        (push report kremvax--quiet-reports)
-        (kremvax--wait-for-pause))
-    (kremvax--refresh-all)
-    (kremvax--sync-message (kremvax--sync-summary report)))
+  (let ((outbox (kremvax--outbox)))
+    (kremvax--write-sync-details (alist-get 'relays report)
+                                 (length (alist-get 'sent report)) outbox)
+    (if kremvax--sync-quiet
+        (progn
+          (push report kremvax--quiet-reports)
+          (kremvax--wait-for-pause))
+      (kremvax--refresh-all)
+      (kremvax--sync-message (kremvax--sync-summary report outbox))))
   (kremvax--sync-schedule)
   (kremvax--background-ended))
 
@@ -735,9 +804,11 @@ If nobody asked for the sync, that waits for a pause."
   "Show the error ERR that ended a sync.
 If nobody asked for the sync, only header lines say that it failed."
   (setq kremvax--sync-status (format-time-string "sync failed %H:%M"))
-  (if (equal (kremvax--error-kind err) "unreached")
-      (kremvax--write-sync-details (alist-get 'relays (kremvax--error-data err)) nil)
-    (kremvax--write-sync-details nil nil (kremvax--describe-error err)))
+  (let ((unreached (equal (kremvax--error-kind err) "unreached")))
+    (kremvax--write-sync-details
+     (and unreached (alist-get 'relays (kremvax--error-data err)))
+     0 (kremvax--outbox)
+     (and (not unreached) (kremvax--describe-error err))))
   (unless kremvax--sync-quiet
     (kremvax--sync-message (concat "Sync failed: " (kremvax--describe-error err))))
   (kremvax--sync-schedule)
@@ -882,7 +953,12 @@ REPORT is what `kremvax browse --scan' printed."
   (kremvax--background-ended))
 
 (defun kremvax-sync-details ()
-  "Show what the last sync did: each relay, and anything not sent."
+  "Show what the last sync did.
+For each relay, that is what it brought, how much of what you wrote it
+still lacks, and why.  Below them is what no relay has yet.  A relay
+that couldn't be reached gets what it lacks once it can.  One that
+didn't take something, or didn't answer, is asked again after a day,
+for a week.  \\<special-mode-map>\\[revert-buffer] there syncs again."
   (interactive)
   (let ((buffer (get-buffer "*kremvax sync*")))
     (if buffer
@@ -1086,6 +1162,9 @@ any line.  \\[kremvax-groups-next-unread] passes it by, since there is nothing t
 \\[kremvax-post] starts a new thread in the group on this line.
 \\[kremvax-browse] browses every group seen on your relays, to find more.
 \\[kremvax-people] shows the people you trust, and what you muted.
+
+\\[kremvax-sync] syncs.  \\[kremvax-sync-details] says how that went with each
+relay, and which of them lack something you wrote.
 
 \\{kremvax-groups-mode-map}"
   :interactive nil

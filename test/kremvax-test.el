@@ -47,9 +47,9 @@ and SLEEP how many seconds to wait first."
 (defun kremvax-test--calls (&optional all)
   "Return the arguments the stand-in got, as a string for each call.
 Unless ALL, leave out those that only fill in a drawing: `replies' and
-`likes --peek', for the lines above the groups, and `groups' right
-after `show', for whether you follow a thread's group when there is no
-groups buffer."
+`likes --peek', for the lines above the groups, `groups' right after
+`show', for whether you follow a thread's group when there is no
+groups buffer, and `outbox', for the details of a sync."
   (let* ((file (expand-file-name "calls" kremvax-test--dir))
          (calls (and (file-exists-p file)
                      (with-temp-buffer
@@ -59,7 +59,8 @@ groups buffer."
     (if all
         calls
       (seq-filter (lambda (call)
-                    (prog1 (not (or (member call '("--json replies" "--json likes --peek"))
+                    (prog1 (not (or (member call '("--json replies" "--json likes --peek"
+                                                      "--json outbox"))
                                     (and (equal call "--json groups")
                                          (not (get-buffer "*kremvax*"))
                                          (string-prefix-p "--json show " before))))
@@ -74,10 +75,14 @@ groups buffer."
   "{\"mode\":\"collapse\",\"posts\":[],\"muted_likes\":0,\"hidden_likes\":0}"
   "What `kremvax likes' prints when nobody likes a post of yours.")
 
+(defconst kremvax-test--empty-outbox "{\"items\":[],\"missed\":[]}"
+  "What `kremvax outbox' prints when every relay has all you wrote.")
+
 (defmacro kremvax-test--with-stand-in (&rest body)
   "Run BODY with `kremvax-program' set to the stand-in.
-Unless BODY says otherwise, you follow the groups in groups.json, and
-nobody has replied to you or likes a post of yours."
+Unless BODY says otherwise, you follow the groups in groups.json,
+nobody has replied to you or likes a post of yours, and every relay
+has all you wrote."
   (declare (indent 0) (debug t))
   `(let* ((kremvax-test--dir (make-temp-file "kremvax-test" t))
           (kremvax-program (expand-file-name "kremvax-stand-in" kremvax-test--directory))
@@ -109,6 +114,7 @@ nobody has replied to you or likes a post of yours."
      (kremvax-test--reply "groups" (kremvax-test--json "groups"))
      (kremvax-test--reply "replies" kremvax-test--no-replies)
      (kremvax-test--reply "likes" kremvax-test--no-likes)
+     (kremvax-test--reply "outbox" kremvax-test--empty-outbox)
      (unwind-protect
          (progn ,@body)
        (dolist (process (list kremvax--sync-process kremvax--scan-process))
@@ -534,8 +540,8 @@ Those waiting for them to end run too."
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse
                    (concat "{\"sent\":[\"a\",\"b\"],\"unsent\":[{\"id\":\"c\",\"error\":\"no\"}],"
-                           "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":3},"
-                           "{\"url\":\"wss://two\",\"connected\":false,\"new\":0}]}")))
+                           "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":2,\"new\":3},"
+                           "{\"url\":\"wss://two\",\"connected\":false,\"accepted\":0,\"new\":0}]}")))
                  "Synced: 3 new posts or updates, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
 
 (ert-deftest kremvax-test-sync-summary-for-you ()
@@ -549,7 +555,7 @@ Those waiting for them to end run too."
   (let ((summary (lambda (replies mentions)
                    (kremvax--sync-summary
                     (kremvax-test--parse
-                     (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":5}]}"
+                     (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":1,\"new\":5}]}"
                              replies mentions))))))
     (should (equal (funcall summary "[]" "[]") "Synced: 5 new posts or updates, 1 sent"))
     (should (equal (funcall summary "[\"b\"]" "[]")
@@ -612,6 +618,178 @@ Those waiting for them to end run too."
                    '("Subscribed to sci.math; that starts when the sync running now ends")))
     (kremvax-test--wait-for-sync)
     (should (equal (kremvax-test--calls) '("--json version" "--json sync" "--json sync")))))
+
+;;;; Relays that missed a post
+
+(defun kremvax-test--sync (name &optional status)
+  "Sync with what was recorded under NAME, and return the messages.
+STATUS is the exit status of the sync."
+  (kremvax-test--reply "version" (kremvax-test--json "version"))
+  (kremvax-test--reply "sync" (kremvax-test--json (concat "sync-" name)) status)
+  (kremvax-test--reply "outbox" (kremvax-test--json (concat "outbox-" name)))
+  (kremvax-test--messages
+    (kremvax-sync)
+    (kremvax-test--wait-for-sync)))
+
+(defun kremvax-test--details ()
+  "The lines of *kremvax sync* after its title and the empty line below it."
+  (with-current-buffer "*kremvax sync*"
+    (should (string-match-p "\\`Sync of [-0-9]+ [:0-9]+\n\n" (buffer-string)))
+    (cddr (split-string (string-trim-right (buffer-string)) "\n"))))
+
+(defconst kremvax-test--untaken-hint
+  '(""
+    "A relay that didn't take something is asked again after a day, for a week."
+    "If it never does, `kremvax relay remove URL' in a terminal removes it.")
+  "The end of a sync's details when a relay didn't take something.")
+
+(ert-deftest kremvax-test-missed ()
+  ;; Of three relays, one is down and one refuses every post.
+  (kremvax-test--with-stand-in
+    (dolist (text-quoting-style '(grave curve))
+      (should (equal (kremvax-test--sync "missed")
+                     '("Syncing..."
+                       "Synced: nothing new, 2 sent, 1 relay not reached, 1 relay didn't take them all (M-x kremvax-sync-details)")))
+      (should (equal (kremvax-test--details)
+                     `("ws://127.0.0.1:7791: 0 new, 2 already here"
+                       "ws://127.0.0.1:7792: not reached"
+                       "  could not connect: Connection refused (os error 111)"
+                       "  still lacks 2 of your posts or updates, which it gets once it is reached"
+                       "ws://127.0.0.1:7793: 0 new, 0 already here"
+                       "  still lacks 2 of your posts or updates"
+                       "  last problem: blocked: this relay takes posts from its members only"
+                       ,@kremvax-test--untaken-hint))))))
+
+(ert-deftest kremvax-test-missed-caught-up ()
+  ;; The one that was down is back.  The other still refuses, which was
+  ;; said when the posts were sent.
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--sync "caught-up")
+                   '("Syncing..." "Synced: nothing new, 1 relay caught up")))
+    (should (equal (kremvax-test--details)
+                   `("ws://127.0.0.1:7791: 0 new, 2 already here"
+                     "ws://127.0.0.1:7792: 0 new, 2 already here"
+                     "  took 2 of your posts or updates that it had missed"
+                     "ws://127.0.0.1:7793: 0 new, 0 already here"
+                     "  still lacks 2 of your posts or updates"
+                     "  last problem: blocked: this relay takes posts from its members only"
+                     ,@kremvax-test--untaken-hint)))))
+
+(ert-deftest kremvax-test-missed-caught-up-and-sent ()
+  ;; It took the new post too, which isn't one it had missed.
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--sync "caught-up-sent")
+                   '("Syncing..."
+                     "Synced: nothing new, 1 sent, 1 relay didn't take it, 1 relay caught up (M-x kremvax-sync-details)")))
+    (should (member "  took 1 of your posts or updates that it had missed"
+                    (kremvax-test--details)))))
+
+(ert-deftest kremvax-test-missed-refused-then-down ()
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--sync "refused-down")
+                   '("Syncing..."
+                     "Synced: nothing new, 1 relay not reached (M-x kremvax-sync-details)")))
+    (should (equal (seq-drop (kremvax-test--details) 2)
+                   `("ws://127.0.0.1:7793: not reached"
+                     "  could not connect: Connection refused (os error 111)"
+                     "  still lacks 4 of your posts or updates"
+                     "  last problem: blocked: this relay takes posts from its members only"
+                     ,@kremvax-test--untaken-hint)))))
+
+(ert-deftest kremvax-test-missed-silent ()
+  ;; A relay that never answers hasn't refused.
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--sync "silent")
+                   '("Syncing..."
+                     "Synced: nothing new, 2 sent, 1 relay didn't take them all (M-x kremvax-sync-details)")))
+    (should (member "  last problem: timeout" (kremvax-test--details)))))
+
+(ert-deftest kremvax-test-not-sent-refused ()
+  ;; No relay took it, so it is named, and isn't among what one missed.
+  (kremvax-test--with-stand-in
+    (should (equal (kremvax-test--sync "refused")
+                   '("Syncing..."
+                     "Synced: nothing new, 1 not sent, 2 relays not reached (M-x kremvax-sync-details)")))
+    (should (equal (seq-drop (kremvax-test--details) 4)
+                   `("ws://127.0.0.1:7793: 0 new, 0 already here"
+                     "  still lacks 4 of your posts or updates"
+                     "  last problem: blocked: this relay takes posts from its members only"
+                     ""
+                     "Not sent yet; tried again at the next sync:"
+                     "  Thread in test.kremvax: \"Nobody takes this\""
+                     "    ws://127.0.0.1:7793: blocked: this relay takes posts from its members only"
+                     ,@kremvax-test--untaken-hint)))))
+
+(ert-deftest kremvax-test-not-sent-offline ()
+  (kremvax-test--with-stand-in
+    (should (string-prefix-p "Sync failed: No relay could be reached: "
+                             (cadr (kremvax-test--sync "offline" 1))))
+    (let ((details (kremvax-test--details)))
+      (should (member "  still lacks 4 of your posts or updates" details))
+      (should (member "  Thread in test.kremvax: \"Nobody takes this\"" details))
+      (should (member "    no relay is connected" details)))))
+
+(ert-deftest kremvax-test-missed-counts ()
+  (let ((summary (lambda (sent missed &rest accepted)
+                   (kremvax--sync-summary
+                    `((sent . ,sent)
+                      (relays . ,(seq-map-indexed
+                                  (lambda (n index)
+                                    `((url . ,(format "wss://%d" index)) (connected . t)
+                                      (accepted . ,n) (new . 0)))
+                                  accepted)))
+                    `((items . []) (missed . ,missed))))))
+    (should (equal (funcall summary ["a"] [] 1 1) "Synced: nothing new, 1 sent"))
+    (should (equal (funcall summary ["a"] [((relay . "wss://1") (items . 1)) ((relay . "wss://2") (items . 1))]
+                            1 0 0)
+                   "Synced: nothing new, 1 sent, 2 relays didn't take it (M-x kremvax-sync-details)"))
+    (should (equal (funcall summary [] [] 0 3 1) "Synced: nothing new, 2 relays caught up"))
+    ;; It took some of what it had missed, and then no more.
+    (should (equal (funcall summary [] [((relay . "wss://1") (items . 1))] 0 2)
+                   "Synced: nothing new"))))
+
+(ert-deftest kremvax-test-missed-unknown ()
+  ;; Without the outbox, nothing is said to have caught up.
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-caught-up"))
+    (kremvax-test--reply "outbox" "" 3)
+    (should (equal (kremvax-test--messages
+                     (kremvax-sync)
+                     (kremvax-test--wait-for-sync))
+                   '("Syncing..." "Synced: nothing new")))
+    (should (equal (length (kremvax-test--details)) 3))))
+
+(ert-deftest kremvax-test-missed-timed-sync ()
+  ;; A sync nobody asked for writes the details, and says nothing.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (dolist (name '("missed" "caught-up"))
+      (kremvax-test--reply "sync" (kremvax-test--json (concat "sync-" name)))
+      (kremvax-test--reply "outbox" (kremvax-test--json (concat "outbox-" name)))
+      (should-not (cl-letf (((symbol-function 'current-idle-time)
+                             (lambda () (seconds-to-time 60))))
+                    (kremvax-test--messages
+                      (kremvax--sync-start t)
+                      (kremvax-test--wait-for-sync))))
+      (should (member (if (equal name "missed")
+                          "  still lacks 2 of your posts or updates, which it gets once it is reached"
+                        "  took 2 of your posts or updates that it had missed")
+                      (kremvax-test--details))))))
+
+(ert-deftest kremvax-test-sync-details-sync ()
+  ;; g in the details syncs, as in every Kremvax buffer.
+  (kremvax-test--with-stand-in
+    (kremvax-test--sync "missed")
+    (with-current-buffer "*kremvax sync*"
+      (should (eq (key-binding "g") #'revert-buffer))
+      (kremvax-test--reply "sync" (kremvax-test--json "sync-caught-up"))
+      (kremvax-test--reply "outbox" (kremvax-test--json "outbox-caught-up"))
+      (call-interactively #'revert-buffer))
+    (kremvax-test--wait-for-sync)
+    (should (member "  took 2 of your posts or updates that it had missed"
+                    (kremvax-test--details)))))
 
 ;;;; People
 
@@ -2558,7 +2736,7 @@ Return the question and the choices offered."
   (let ((summary (lambda (new likes groups)
                    (kremvax--sync-summary
                     (kremvax-test--parse
-                     (format "{\"sent\":[],\"unsent\":[],\"groups\":%s,\"replies\":[],\"mentions\":[],\"likes\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":%d}]}"
+                     (format "{\"sent\":[],\"unsent\":[],\"groups\":%s,\"replies\":[],\"mentions\":[],\"likes\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":0,\"new\":%d}]}"
                              groups likes new))))))
     (should (equal (funcall summary 1 "[\"a\"]" "[\"test.kremvax\"]")
                    "Synced: 1 new post or update.  1 of your posts has new likes"))
@@ -4473,7 +4651,7 @@ Batch Emacs is never idle."
     (kremvax-test--reply
      "sync"
      (concat "{\"error\":{\"kind\":\"unreached\",\"message\":\"no relay could be reached\","
-             "\"relays\":[{\"url\":\"wss://one\",\"connected\":false,\"new\":0,"
+             "\"relays\":[{\"url\":\"wss://one\",\"connected\":false,\"accepted\":0,\"new\":0,"
              "\"problems\":[\"could not connect\"]}]}}")
      1)
     (let ((kremvax-sync-interval 5))
