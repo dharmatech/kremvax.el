@@ -627,8 +627,9 @@ the r/emacs invitation much easier to accept.
 
 `kremvax.el` (one file until it grows past about 2,000 lines), `test/`
 (ERT tests, the stand-in `kremvax` and its recorded JSON), `docs/`
-(this design, the walkthroughs and the README's screenshot),
-`README.md`, `LICENSE`, the `Makefile`, and `.github/workflows/`.
+(the design documents in `design/`, the walkthroughs and the README's
+screenshot), `README.md`, `LICENSE`, the `Makefile`, and
+`.github/workflows/`.
 
 Decided 2026-12-18, when building phase 6: `kremvax.el` stays one file
 through the release, though it is already past 2,000 lines. It keeps

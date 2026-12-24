@@ -6,7 +6,7 @@
 
 Kremvax fetches the replies to you at every sync, in any group, whether
 you follow it or not. kremvax.el didn't show them. This change,
-[designed here](../replies-to-you.md), puts **Replies to you** above
+[designed here](../design/replies-to-you.md), puts **Replies to you** above
 your groups, says after a sync how many are new, and says which groups a
 sync doesn't keep up to date.
 

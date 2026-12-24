@@ -10,7 +10,7 @@ everyone else.
 groups you follow, a group's threads, reading a thread, trusting and
 muting, writing, Browse, and People), with the first two of the features
 Kremvax has gained since: mentions, and replies to you. Kremvax itself
-is alpha too, so expect changes. See [the design](docs/design.md).
+is alpha too, so expect changes. See [the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 

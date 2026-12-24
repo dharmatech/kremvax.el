@@ -182,7 +182,7 @@ Decided 2026-12-24: all seven as recommended.
 - Tests from JSON recorded with alpha.20: replies, a mention that starts a
   thread, one deep in a thread, a changed subject, each reading mode, a
   mute, no groups followed, and `SPC` and `q` along the whole way.
-- The README, the help of each buffer and `docs/design.md`. A dated
+- The README, the help of each buffer and `docs/design/design.md`. A dated
   walkthrough.
 - Released as 0.1.0-alpha7, once tried.
 

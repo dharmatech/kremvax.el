@@ -6,7 +6,7 @@
 
 `M-x kremvax-whoami` put three wrapped lines in the echo area, gone at
 the next key, and nothing in Emacs said which Kremvax it was running.
-This change, [designed here](../you-in-people.md), puts you at the top
+This change, [designed here](../design/you-in-people.md), puts you at the top
 of People (`T`): your name and whole npub, which `W` copies, where your
 secret key and config are, your relays, and the versions of Kremvax
 and kremvax.el. `M-x kremvax-whoami` fits on one line, and the new
