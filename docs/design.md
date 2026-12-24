@@ -22,9 +22,10 @@ repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
 
 ## Summary
 
-- **Five screens,** each a buffer with its own mode: groups
-  (`M-x kremvax`), a group's threads, a thread, a compose buffer, and
-  Browse; and a sixth, People, for trust and mutes.
+- **Seven screens,** each a buffer with its own mode: groups
+  (`M-x kremvax`), a group's threads, a thread, a compose buffer,
+  Browse, People for trust and mutes, and Replies to you (added
+  2026-12-24).
 - **Gnus-like keys:** `n`/`p` to the next and previous unread, `SPC` to
   read on through everything new, `^` to a post's parent, `a` for a new
   thread, `f` or `r` to reply and `F` or `R` to reply quoting, `g` to
@@ -50,22 +51,27 @@ repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
 ```text
 Kremvax · alice · People you don't know: collapse · synced 12:04
 
+      2  Replies to you        3 threads
+
      11  comp.lang.lisp        4 threads     64 posts hidden
       6  test.kremvax          2 threads    859 posts hidden
 ```
 
 From `groups`. The number is unread posts. "Posts hidden" is what the
 reading mode hides (`hidden_posts`), shown only when it isn't zero. The
-first line also names the home when it isn't the usual one, so a test
+line above the groups, from `replies`, is Replies to you, below. Point
+starts on the first line with something unread, or else on the first
+group. The header also names the home when it isn't the usual one, so a test
 home under `/tmp` is never mistaken for yours.
 
 | Key | Does |
 |---|---|
-| `RET`, `SPC` | Open the group's threads |
+| `RET`, `SPC` | Open the group's threads, or Replies to you |
 | `n`, `p` | Next, previous group with unread posts |
 | `u` | Unsubscribe from the group at point (asks) |
 | `U` | Subscribe to a group by name, completing from the groups seen |
 | `j` | Look into any group without subscribing |
+| `R` | Replies to you |
 | `B` | Browse |
 | `T` | People: whom you trust and don't, and what you muted |
 | `a` | New thread in the group at point |
@@ -102,9 +108,43 @@ start folded, as in the GUI.
 | `N`, `P` | Next, previous thread |
 | `t`, `x`, `m` | Trust, don't trust, mute the thread's author, or undo it (as in a thread) |
 | `M` | Mute or unmute the thread |
-| `u` | Subscribe or unsubscribe (a group you're only looking into says so at the top) |
+| `u` | Subscribe or unsubscribe |
+| `S` | Scan your relays for this group's new posts |
 | `a`, `/`, `g`, `?` | As in groups |
 | `q` | Back to groups |
+
+A sync asks only about the groups you follow, so above the threads of
+any other group are two lines that say so, with `S` and `u` as the ways
+on (added 2026-12-24; see [replies-to-you.md](replies-to-you.md)).
+
+### Replies to you
+
+```text
+   From                          Subject                               Group                   Age
+ ● Don Knuth                     A question about VT220s               alt.folklore.computers  3m    mentions you
+ ● nooga ✓                       Who remembers their first terminal?   test.kremvax            5m
+   nooga ✓                       Macros or functions?                  comp.lang.lisp          2h
+ ── 9 posts from people you don't know left out: / changes that
+```
+
+From `replies`: the replies to your posts, the posts in threads you
+started, and the posts that mention you, in any group, the newest
+first (added 2026-12-24; see [replies-to-you.md](replies-to-you.md)).
+`mentions you` marks a post that is only a mention. What your mutes and
+the reading mode leave out is counted below the list, since `replies`
+gives only the numbers.
+
+| Key | Does |
+|---|---|
+| `RET`, `SPC` | Open the reply in its thread, with point on it |
+| `n`, `p` | Next, previous unread reply |
+| `N`, `P` | Next, previous reply |
+| `t`, `x`, `m` | Trust, don't trust, mute the person who wrote it |
+| `M` | Mute the thread it is in |
+| `/`, `g`, `?` | As in groups |
+| `q` | Back to where you opened it |
+
+What you mute leaves the list, so `m` and `M` are undone in People.
 
 ### A thread
 
@@ -147,12 +187,16 @@ leaves to the front end:
   `nostr:` link, with how you stand with the person in a tooltip
   (added 2026-12-24; see [mentions.md](mentions.md)).
 
+- **In a group you don't follow,** a line below the last post says that
+  later posts may be missing, and that `S` looks for them: a mention
+  arrives with the posts above it and nothing below (added 2026-12-24).
+
 Opening a thread marks all of it read, as `kremvax show` does (the GUI
 marks posts as they scroll into view).
 
 | Key | Does |
 |---|---|
-| `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus) |
+| `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus). From Replies to you, the next unread reply, then your groups; Replies to you counts as the first group |
 | `DEL`, `S-SPC` | Scroll back |
 | `n`, `p` | Next, previous new post |
 | `N`, `P` | Next, previous post |
@@ -167,8 +211,9 @@ marks posts as they scroll into view).
 | `m`, `M` | Mute or unmute the author, the thread |
 | `C` | Delete your own post (asks), as Gnus cancels an article |
 | `w`, `W` | Copy the post's id, the author's `npub`; on a mention, `W` copies that of the person mentioned |
+| `S` | Scan your relays for this group's new posts |
 | `/`, `g`, `?` | As in groups; after a sync the thread reloads if it has new posts |
-| `q` | Back to the threads |
+| `q` | Back to the threads, or to Replies to you |
 
 After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
 stays on the same post. When `trust` returns `namesakes`, the echo area
@@ -410,8 +455,9 @@ callback, for `sync` and `browse --scan`. One of them runs at a time:
 other runs, or a sync after posting, waits for it to end. While one
 runs, the Kremvax buffers show `Kremvax[sync]` or `Kremvax[scan]` in
 the mode line (`mode-line-process`). When a sync ends,
-the echo area says what happened ("Synced: 12 new posts, 1 sent", or
-which relays weren't reached), the full report goes to `*kremvax sync*`
+the echo area says what happened ("Synced: 12 new, 1 sent.  2 new
+replies to you", or how many relays weren't reached; with no groups
+followed, that only replies to you were fetched), the full report goes to `*kremvax sync*`
 (each relay, and anything not sent), and the open Kremvax buffers
 redraw. When a scan ends, the echo area says how many new posts or
 profiles it stored, and names each relay that wasn't reached, with its
@@ -463,7 +509,7 @@ as a format string.
 | `kremvax-sync-after-post` | t | Sync after sending a post, or deleting one |
 | `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none |
 | `kremvax-indent` | 2 | Columns per level in a thread |
-| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed` |
+| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note` |
 
 `--home` is used rather than `setenv`, so Emacs's own environment is
 left alone.

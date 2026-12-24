@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha6
+;; Version: 0.1.0-alpha7
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -115,6 +115,9 @@ next sync."
 
 (defface kremvax-header '((t :inherit font-lock-keyword-face))
   "Face for the names of a draft's headers, and the headings of People.")
+
+(defface kremvax-note '((t :inherit warning))
+  "Notes that a sync doesn't keep a group you don't follow up to date.")
 
 (defface kremvax-subscribed '((t :inherit success))
   "Face for \"subscribed\" on the groups you follow, in Browse.")
@@ -546,8 +549,26 @@ sync starts when it ends.  NOTE, from a program, is said in place of
     (kremvax--sync-start)
     (message "%s" (or note "Syncing...")))))
 
+(defun kremvax--new-for-you (report)
+  "The new replies to you and mentions of you in the sync REPORT, or nil.
+A mention here is a post that only mentions you."
+  (let ((replies (length (alist-get 'replies report)))
+        (mentions (length (alist-get 'mentions report))))
+    (and (> (+ replies mentions) 0)
+         (string-join
+          (delq nil
+                (list (pcase replies
+                        (0 nil)
+                        (1 "1 new reply to you")
+                        (_ (format "%d new replies to you" replies)))
+                      (and (> mentions 0)
+                           (concat (kremvax--count mentions "new mention") " of you"))))
+          " and "))))
+
 (defun kremvax--sync-summary (report)
-  "One line about the sync REPORT, for the echo area."
+  "What the sync REPORT brought, for the echo area.
+It counts the replies to you rather than naming who wrote them, since
+anyone can write one, under any name."
   (let* ((relays (alist-get 'relays report))
          (new (seq-reduce (lambda (sum relay) (+ sum (or (alist-get 'new relay) 0)))
                           relays 0))
@@ -555,13 +576,23 @@ sync starts when it ends.  NOTE, from a program, is said in place of
          (unsent (length (alist-get 'unsent report)))
          (unreached (seq-count (lambda (relay) (not (alist-get 'connected relay)))
                                relays)))
-    (concat (format "Synced: %d new" new)
-            (if (> sent 0) (format ", %d sent" sent) "")
-            (if (> unsent 0) (format ", %d not sent" unsent) "")
-            (if (> unreached 0)
-                (format ", %s not reached" (kremvax--count unreached "relay"))
-              "")
-            (if (> (+ unsent unreached) 0) " (M-x kremvax-sync-details)" ""))))
+    (string-join
+     (delq nil
+           (list
+            (concat (format "Synced: %d new" new)
+                    (if (> sent 0) (format ", %d sent" sent) "")
+                    (if (> unsent 0) (format ", %d not sent" unsent) "")
+                    (if (> unreached 0)
+                        (format ", %s not reached" (kremvax--count unreached "relay"))
+                      "")
+                    (if (> (+ unsent unreached) 0) " (M-x kremvax-sync-details)" ""))
+            (kremvax--new-for-you report)
+            ;; A sync asks only about the groups you follow, so that
+            ;; "0 new" isn't read as "nothing out there".
+            (and (assq 'groups report)
+                 (seq-empty-p (alist-get 'groups report))
+                 "You follow no groups, so only replies to you were fetched")))
+     ".  ")))
 
 (defun kremvax--write-sync-details (relays unsent)
   "Write what each of RELAYS did, and the UNSENT items, to *kremvax sync*."
@@ -708,8 +739,13 @@ REPORT is what `kremvax browse --scan' printed."
 ;;;; Redrawing
 
 (defun kremvax--refresh-all (&optional except)
-  "Redraw every Kremvax buffer from the local store, but EXCEPT."
-  (dolist (buffer (buffer-list))
+  "Redraw every Kremvax buffer from the local store, but EXCEPT.
+A thread comes last: `kremvax--followed-p' reads the groups buffer."
+  (dolist (buffer (seq-sort-by (lambda (buffer)
+                                 (if (eq (buffer-local-value 'major-mode buffer)
+                                         'kremvax-thread-mode)
+                                     1 0))
+                               #'< (buffer-list)))
     (with-current-buffer buffer
       (when (and kremvax--refresh (not (eq buffer except)))
         (condition-case err
@@ -808,6 +844,9 @@ Return nil, and stay, if there is none."
 (defvar-local kremvax--groups nil
   "What `kremvax groups' printed, for this buffer.")
 
+(defvar-local kremvax--replies nil
+  "What `kremvax replies' printed, for the groups buffer or Replies to you.")
+
 (defvar-local kremvax--buffer-home nil
   "The home this groups buffer was drawn from, as `kremvax--home-name' says.")
 
@@ -820,6 +859,7 @@ Return nil, and stay, if there is none."
   "u" #'kremvax-unsubscribe
   "U" #'kremvax-subscribe
   "j" #'kremvax-threads
+  "R" #'kremvax-replies
   "B" #'kremvax-browse
   "T" #'kremvax-people
   "a" #'kremvax-post
@@ -829,7 +869,11 @@ Return nil, and stay, if there is none."
 (define-derived-mode kremvax-groups-mode special-mode "Kremvax"
   "Major mode for Kremvax's groups buffer, the groups you follow.
 Each line is a group, with the number of posts you haven't read.
-\\<kremvax-groups-mode-map>\\[kremvax-post] starts a new thread in the group on this line.
+The first line is Replies to you, in any group, followed or not:
+\\<kremvax-groups-mode-map>\\[kremvax-replies] opens it from any line.  A reply in a group you follow
+counts in both places, and reading it in either clears both.
+
+\\[kremvax-post] starts a new thread in the group on this line.
 \\[kremvax-browse] browses every group seen on your relays, to find more.
 \\[kremvax-people] shows the people you trust, and what you muted.
 
@@ -866,25 +910,42 @@ Each line is a group, with the number of posts you haven't read.
                           (and home (concat "home " home))))
               " · ")))))
 
+(defun kremvax--counts-line (name width unread threads hidden)
+  "A line of the groups buffer: NAME, padded to WIDTH, and its counts.
+They are the UNREAD posts, the THREADS, and the HIDDEN posts."
+  (propertize
+   (concat (format "%7s  " (if (> unread 0) unread ""))
+           (propertize (truncate-string-to-width name width nil ?\s)
+                       'face (and (> unread 0) 'kremvax-unread))
+           (format "  %11s" (kremvax--count threads "thread"))
+           (if (> hidden 0)
+               (propertize (format "  %s hidden" (kremvax--count hidden "post"))
+                           'face 'kremvax-hidden)
+             "")
+           "\n")
+   'kremvax-unread-count unread))
+
 (defun kremvax--group-line (group width)
   "The line for GROUP in the groups buffer, with its name padded to WIDTH."
-  (let* ((name (alist-get 'group group))
-         (unread (or (alist-get 'unread group) 0))
-         (threads (or (alist-get 'threads group) 0))
-         (hidden (or (alist-get 'hidden_posts group) 0)))
-    (propertize
-     (concat (format "%7s  " (if (> unread 0) unread ""))
-             (propertize (truncate-string-to-width (kremvax--clean-line name)
-                                                   width nil ?\s)
-                         'face (and (> unread 0) 'kremvax-unread))
-             (format "  %11s" (kremvax--count threads "thread"))
-             (if (> hidden 0)
-                 (propertize (format "  %s hidden" (kremvax--count hidden "post"))
-                             'face 'kremvax-hidden)
-               "")
-             "\n")
-     'kremvax-group name
-     'kremvax-unread-count unread)))
+  (let ((name (alist-get 'group group)))
+    (propertize (kremvax--counts-line (kremvax--clean-line name) width
+                                      (or (alist-get 'unread group) 0)
+                                      (or (alist-get 'threads group) 0)
+                                      (or (alist-get 'hidden_posts group) 0))
+                'kremvax-group name)))
+
+(defun kremvax--replies-line (width)
+  "The line for Replies to you, above the groups, padded to WIDTH.
+It counts the replies you haven't read, the threads they are all in,
+and those that the reading mode hides."
+  (let ((replies (alist-get 'replies kremvax--replies)))
+    (propertize (kremvax--counts-line
+                 "Replies to you" width
+                 (seq-count (lambda (reply) (alist-get 'unread reply)) replies)
+                 (length (delete-dups
+                          (seq-map (lambda (reply) (alist-get 'thread reply)) replies)))
+                 (or (alist-get 'hidden_replies kremvax--replies) 0))
+                'kremvax-replies t)))
 
 (defun kremvax--groups-draw ()
   "Redraw the groups buffer from the local store."
@@ -895,18 +956,28 @@ Each line is a group, with the number of posts you haven't read.
                                                         (alist-get 'group group)))))
                             groups 14)))
     (setq kremvax--groups data)
+    (setq kremvax--replies (kremvax--run "replies"))
     (setq kremvax--buffer-home (kremvax--home-name))
     (kremvax--redraw
-     'kremvax-group
+     '(kremvax-group kremvax-replies)
      (lambda ()
+       (insert (kremvax--replies-line width) "\n")
        (if (seq-empty-p groups)
            (progn
              (insert (substitute-command-keys
-                      "\nYou follow no groups yet.  \\<kremvax-groups-mode-map>\\[kremvax-subscribe] subscribes to one, such as nostr.apps.kremvax.\n"))
+                      (concat "You follow no groups yet.  \\<kremvax-groups-mode-map>\\[kremvax-subscribe] subscribes to one, such as nostr.apps.kremvax,\n"
+                              "and \\[kremvax-browse] browses the groups on your relays.  Replies to you arrive either way.\n")))
              (when kremvax--new-key-file
                (insert (kremvax--key-file-note kremvax--new-key-file))))
          (seq-doseq (group groups)
            (insert (kremvax--group-line group width))))))))
+
+(defun kremvax--groups-start ()
+  "Go to the first line with something unread, or else to the first group."
+  (goto-char (point-min))
+  (or (> (or (get-text-property (point) 'kremvax-unread-count) 0) 0)
+      (kremvax--next-line-where 'kremvax-unread-count 1)
+      (kremvax--next-line-where 'kremvax-group 1)))
 
 ;;;###autoload
 (defun kremvax ()
@@ -927,7 +998,9 @@ to make an identity if there is none, and start a sync."
       (with-current-buffer buffer
         (unless (derived-mode-p 'kremvax-groups-mode)
           (kremvax-groups-mode))
-        (kremvax--groups-draw))
+        (kremvax--groups-draw)
+        (when starting
+          (kremvax--groups-start)))
       (pop-to-buffer-same-window buffer)
       (when (and starting kremvax-sync-on-start)
         (kremvax-sync (and kremvax--new-npub
@@ -1161,6 +1234,7 @@ Quitting the thread list goes back there rather than to the groups.")
   "m" #'kremvax-mute-author
   "M" #'kremvax-mute-thread
   "u" #'kremvax-threads-toggle-subscription
+  "S" #'kremvax-scan-group
   "a" #'kremvax-post
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync
@@ -1179,6 +1253,10 @@ don't trust, \\[kremvax-mute-author] mutes them, and \\[kremvax-mute-thread] mut
 each undoes what it did.  Every Kremvax buffer redraws after each.
 
 \\[kremvax-post] starts a new thread in this group.
+
+A sync brings only the new posts of the groups you follow, and the
+replies to you.  In a group you don't follow, \\[kremvax-scan-group] scans your relays
+for its new posts, and \\[kremvax-threads-toggle-subscription] subscribes to it.
 
 \\{kremvax-threads-mode-map}"
   :interactive nil
@@ -1201,8 +1279,7 @@ each undoes what it did.  Every Kremvax buffer redraws after each.
                                             (kremvax--mode-words mode)))
                           (if (alist-get 'subscribed kremvax--threads)
                               "subscribed"
-                            (substitute-command-keys
-                             "not subscribed: \\<kremvax-threads-mode-map>\\[kremvax-threads-toggle-subscription] subscribes"))
+                            "not subscribed")
                           (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
               " · ")))))
 
@@ -1273,6 +1350,14 @@ their ages."
     (kremvax--redraw
      'kremvax-thread
      (lambda ()
+       (unless (alist-get 'subscribed kremvax--threads)
+         (insert (propertize
+                  (concat (format "You don't follow %s, so a sync doesn't bring its new posts.\n"
+                                  name)
+                          (substitute-command-keys
+                           "\\<kremvax-threads-mode-map>\\[kremvax-scan-group] looks for them now, \\[kremvax-threads-toggle-subscription] subscribes.  Replies to you arrive either way.\n"))
+                  'face 'kremvax-note)
+                 "\n"))
        (cond
         (threads
          (insert (propertize
@@ -1289,9 +1374,7 @@ their ages."
         ((alist-get 'subscribed kremvax--threads)
          (insert (format "\nNo threads in %s yet.\n" name)))
         (t
-         (insert (format "\nNo threads seen in %s yet.  " name)
-                 (substitute-command-keys
-                  "\\<kremvax-threads-mode-map>\\[kremvax-threads-toggle-subscription] subscribes to it, and the sync fetches its posts.\n"))))))))
+         (insert (format "No threads seen in %s yet.\n" name))))))))
 
 (defun kremvax--threads-draw ()
   "Redraw this thread list from the local store."
@@ -1326,10 +1409,12 @@ Interactively, read its name, completing from the groups seen so far."
       (pop-to-buffer-same-window buffer))))
 
 (defun kremvax-groups-open ()
-  "Show the threads in the group on this line."
+  "Show the threads in the group on this line, or Replies to you."
   (interactive nil kremvax-groups-mode)
-  (kremvax-threads (or (kremvax--group-at-point)
-                       (user-error "No group on this line"))))
+  (if (get-text-property (line-beginning-position) 'kremvax-replies)
+      (kremvax-replies)
+    (kremvax-threads (or (kremvax--group-at-point)
+                         (user-error "No group on this line")))))
 
 (defun kremvax-threads-open ()
   "Open the thread on this line, or open or close a folded part."
@@ -1376,6 +1461,16 @@ Interactively, read its name, completing from the groups seen so far."
       (kremvax-unsubscribe kremvax--group)
     (kremvax-subscribe kremvax--group)))
 
+(defun kremvax-scan-group ()
+  "Scan your relays for the new posts of this group, in the background.
+A sync does that for the groups you follow; this looks into the group
+of this thread list or thread, and the groups under it, whether you
+follow it or not.  The Kremvax buffers redraw when the scan ends."
+  (interactive nil kremvax-threads-mode kremvax-thread-mode)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (kremvax--scan (kremvax--group-here))))
+
 (defun kremvax-threads-quit ()
   "Close this thread list and go back to the groups, as Gnus does.
 A thread list opened from Browse goes back to Browse."
@@ -1410,7 +1505,16 @@ kept apart, since the first post of a run can become a muted post.")
   "Whether this thread shows every post, whatever the reading mode.")
 
 (defvar-local kremvax--next-group nil
-  "The group \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to, once this group has nothing unread.")
+  "The group \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to, once this group has nothing unread.
+It is the symbol `replies' for Replies to you, which counts as the
+first group.")
+
+(defvar-local kremvax--reply nil
+  "The id of the reply this thread was opened at, from Replies to you.
+It is nil for a thread opened from anywhere else.")
+
+(defvar-local kremvax--followed nil
+  "Whether you follow the group of this thread.")
 
 (defvar-keymap kremvax-thread-mode-map
   :doc "Keys in a Kremvax thread."
@@ -1434,6 +1538,7 @@ kept apart, since the first post of a run can become a muted post.")
   "C" #'kremvax-delete-post
   "w" #'kremvax-thread-copy-id
   "W" #'kremvax-thread-copy-npub
+  "S" #'kremvax-scan-group
   "/" #'kremvax-reading-mode
   "g" #'kremvax-sync
   "q" #'kremvax-thread-quit)
@@ -1459,6 +1564,10 @@ cancels an article.
 Someone a post mentions shows as @ and their name, with ✓ if you
 trust them.  \\[kremvax-thread-copy-npub] on a mention copies that person's npub, and
 anywhere else in the post, its author's.
+
+In a group you don't follow, a reply to you or a mention of you
+arrives with the posts above it, and nothing below.  \\[kremvax-scan-group] scans your
+relays for the rest.
 
 \\{kremvax-thread-mode-map}"
   :interactive nil
@@ -1658,7 +1767,28 @@ CHANGED holds the subjects of the posts that change the subject."
              (kremvax--insert-post post changed))
          (seq-doseq (line (alist-get 'lines kremvax--show))
            (kremvax--insert-line line posts changed)))
-       (goto-address-fontify (point-min) (point-max))))))
+       (goto-address-fontify (point-min) (point-max))
+       (unless kremvax--followed
+         (insert (propertize
+                  (concat (format "You don't follow %s, so later posts may be missing: "
+                                  (kremvax--clean-line (alist-get 'group kremvax--show)))
+                          (substitute-command-keys
+                           "\\<kremvax-thread-mode-map>\\[kremvax-scan-group] looks for them\n"))
+                  'face 'kremvax-note)))))))
+
+(defun kremvax--followed-p (group)
+  "Whether you follow GROUP.
+The groups buffer knows, if there is one for the home in use: it is
+redrawn after every change, and before a thread."
+  (let* ((buffer (get-buffer "*kremvax*"))
+         (data (if (and buffer
+                        (equal (kremvax--home-name)
+                               (buffer-local-value 'kremvax--buffer-home buffer)))
+                   (buffer-local-value 'kremvax--groups buffer)
+                 (kremvax--run "groups"))))
+    (and (seq-find (lambda (entry) (equal (alist-get 'group entry) group))
+                   (alist-get 'groups data))
+         t)))
 
 (defun kremvax--thread-take (data)
   "Show DATA, what `kremvax show' printed, keeping the posts that were new."
@@ -1667,6 +1797,7 @@ CHANGED holds the subjects of the posts that change the subject."
                (not (member (alist-get 'id post) kremvax--new-posts)))
       (push (alist-get 'id post) kremvax--new-posts)))
   (setq kremvax--show data)
+  (setq kremvax--followed (kremvax--followed-p (alist-get 'group data)))
   (kremvax--thread-render))
 
 (defun kremvax--thread-draw (&optional always)
@@ -1680,13 +1811,36 @@ marks it read."
   "The thread list of GROUP, if there is one."
   (get-buffer (format "*kremvax: %s*" (kremvax--clean-line group))))
 
-(defun kremvax-thread-show (id)
-  "Show the thread that the post ID is in, and mark it read."
+(defun kremvax--point-at (buffer property value)
+  "Put point in BUFFER, if there is one, on the line whose PROPERTY is VALUE.
+Windows that go back to BUFFER later go back to that line too."
+  (when buffer
+    (with-current-buffer buffer
+      (let ((place (kremvax--line-with property value)))
+        (when place
+          (goto-char place)
+          (dolist (marker (kremvax--saved-points))
+            (set-marker marker place)))))))
+
+(defun kremvax--show-whole-post ()
+  "Scroll this window, if need be, to show all of the post at point.
+A few lines above it stay in view."
+  (let ((end (next-single-property-change (point) 'kremvax-post nil (point-max))))
+    (unless (and (pos-visible-in-window-p (point))
+                 (pos-visible-in-window-p (max (point) (- end 2))))
+      (recenter (min 5 (/ (window-body-height) 4))))))
+
+(defun kremvax-thread-show (id &optional reply)
+  "Show the thread that the post ID is in, and mark it read.
+Point goes to the first new post.  With REPLY, from a program, ID is a
+reply to you, from Replies to you: point goes to it, and at the end
+\\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to the next one."
   (interactive (list (string-trim (read-string "Post id: "))))
   (kremvax--with-errors
     (kremvax--check-version)
     (let* ((data (kremvax--run "show" id))
-           (buffer (get-buffer-create "*kremvax thread*")))
+           (buffer (get-buffer-create "*kremvax thread*"))
+           (place nil))
       (with-current-buffer buffer
         (unless (derived-mode-p 'kremvax-thread-mode)
           (kremvax-thread-mode))
@@ -1694,21 +1848,21 @@ marks it read."
           (setq kremvax--thread-id (alist-get 'id data)
                 kremvax--new-posts nil
                 kremvax--expanded nil
-                kremvax--all nil
-                kremvax--next-group nil))
+                kremvax--all nil))
+        (setq kremvax--next-group nil
+              kremvax--reply (and reply id))
         (kremvax--thread-take data)
-        (goto-char (point-min))
-        (kremvax--next-line-where 'kremvax-new-start 1))
-      (let ((list (kremvax--threads-buffer (alist-get 'group data))))
-        (when list
-          (with-current-buffer list
-            (let ((match (save-excursion
-                           (goto-char (point-min))
-                           (text-property-search-forward
-                            'kremvax-thread (alist-get 'id data) t))))
-              (when match
-                (goto-char (prop-match-beginning match)))))))
+        (setq place (and reply (kremvax--line-with 'kremvax-post-start id)))
+        (goto-char (or place (point-min)))
+        (unless place
+          (kremvax--next-line-where 'kremvax-new-start 1)))
+      (kremvax--point-at (kremvax--threads-buffer (alist-get 'group data))
+                         'kremvax-thread (alist-get 'id data))
+      (when reply
+        (kremvax--point-at (get-buffer "*kremvax replies*") 'kremvax-reply id))
       (pop-to-buffer-same-window buffer)
+      (when place
+        (kremvax--show-whole-post))
       (kremvax--refresh-all buffer))))
 
 (defun kremvax-thread-quit ()
@@ -1823,53 +1977,309 @@ look from the top.  Threads behind the line are left out."
   (or (cadr (member item items))
       (seq-find (lambda (other) (not (equal other item))) items)))
 
+(defun kremvax--next-unread-reply (data current thread)
+  "The id of the unread reply to you after CURRENT in DATA, or nil.
+DATA is what `kremvax replies' printed.  If none comes after CURRENT,
+look from the top.  Replies in THREAD, the one being read, are left
+out."
+  (let* ((replies (append (alist-get 'replies data) nil))
+         (after (cdr (seq-drop-while (lambda (reply)
+                                       (not (equal (alist-get 'id reply) current)))
+                                     replies)))
+         (unread (lambda (reply)
+                   (and (alist-get 'unread reply)
+                        (not (equal (alist-get 'thread reply) thread))))))
+    (alist-get 'id (or (seq-find unread after) (seq-find unread replies)))))
+
+(defun kremvax--unread-groups (here)
+  "The groups with unread posts, and HERE, in the order of the groups buffer.
+Replies to you, as the symbol `replies', comes first."
+  (append
+   (and (or (eq here 'replies)
+            (kremvax--next-unread-reply (kremvax--run "replies") nil kremvax--thread-id))
+        '(replies))
+   (seq-keep (lambda (entry)
+               (and (or (> (or (alist-get 'unread entry) 0) 0)
+                        (equal (alist-get 'group entry) here))
+                    (alist-get 'group entry)))
+             (alist-get 'groups (kremvax--run "groups")))))
+
 (defun kremvax--open-first-unread (group)
   "Open the thread list of GROUP, then its first thread with unread posts.
-The thread list of the group being left is closed, as Gnus does."
-  (let ((old (kremvax--threads-buffer (alist-get 'group kremvax--show))))
+If GROUP is `replies', open Replies to you, then the first unread one.
+The list being left is closed, as Gnus does."
+  (let ((old (if kremvax--reply
+                 (get-buffer "*kremvax replies*")
+               (kremvax--threads-buffer (alist-get 'group kremvax--show)))))
     (when old
       (kill-buffer old)))
-  (kremvax-threads group)
-  (let ((id (car (kremvax--unread-threads kremvax--threads))))
+  (if (eq group 'replies)
+      (kremvax--open-first-unread-reply)
+    (kremvax-threads group)
+    (let ((id (car (kremvax--unread-threads kremvax--threads))))
+      (if id
+          (kremvax-thread-show id)
+        (message "Nothing unread in %s" (kremvax--clean-line group))))))
+
+(defun kremvax--open-first-unread-reply ()
+  "Open Replies to you, then the first reply there that you haven't read."
+  (kremvax-replies)
+  (let ((id (kremvax--next-unread-reply kremvax--replies nil nil)))
     (if id
-        (kremvax-thread-show id)
-      (message "Nothing unread in %s" (kremvax--clean-line group)))))
+        (kremvax-thread-show id t)
+      (message "No unread replies to you"))))
 
 (defun kremvax-thread-next-unread-thread ()
   "Open the next thread with unread posts in this group.
-When the group has none, say which group comes next; called again,
-open that group's first thread with unread posts."
+In a thread opened from Replies to you, open the next unread reply
+there.  When there is none, say which group comes next; called again,
+open that group's first thread with unread posts.  Replies to you
+counts as the first group."
   (interactive nil kremvax-thread-mode)
   (kremvax--with-errors
     (let* ((group (alist-get 'group kremvax--show))
-           (thread (and (not kremvax--next-group)
-                        (kremvax--next-unread-thread (kremvax--run "threads" group)
-                                                     kremvax--thread-id))))
+           (here (if kremvax--reply 'replies group))
+           (next (cond
+                  (kremvax--next-group nil)
+                  (kremvax--reply
+                   (kremvax--next-unread-reply (kremvax--run "replies")
+                                               kremvax--reply kremvax--thread-id))
+                  (t (kremvax--next-unread-thread (kremvax--run "threads" group)
+                                                  kremvax--thread-id)))))
       (cond
        (kremvax--next-group
         (kremvax--open-first-unread kremvax--next-group))
-       (thread (kremvax-thread-show thread))
+       (next (kremvax-thread-show next (and kremvax--reply t)))
        (t
-        (let ((next (kremvax--after
-                     group
-                     (seq-keep (lambda (entry)
-                                 (and (or (> (or (alist-get 'unread entry) 0) 0)
-                                          (equal (alist-get 'group entry) group))
-                                      (alist-get 'group entry)))
-                               (alist-get 'groups (kremvax--run "groups"))))))
-          (if (or (not next) (equal next group))
+        (let ((place (kremvax--after here (kremvax--unread-groups here))))
+          (if (or (not place) (equal place here))
               (message "No more unread posts")
-            (setq kremvax--next-group next)
+            (setq kremvax--next-group place)
             (message (substitute-command-keys
-                      "No more unread threads in %s; \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to %s")
-                     (kremvax--clean-line group) (kremvax--clean-line next)))))))))
+                      "No more unread %s; \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to %s")
+                     (if kremvax--reply
+                         "replies to you"
+                       (concat "threads in " (kremvax--clean-line group)))
+                     (if (eq place 'replies)
+                         "the replies to you"
+                       (kremvax--clean-line place))))))))))
 
 (defun kremvax-thread-scroll ()
-  "Scroll on through the thread, then on to the next thread with unread posts."
+  "Scroll on through the thread, then on to the next thread with unread posts.
+From Replies to you, that is the next unread reply."
   (interactive nil kremvax-thread-mode)
   (if (< (window-end nil t) (point-max))
       (scroll-up-command)
     (kremvax-thread-next-unread-thread)))
+
+;;;; Replies to you
+
+(defconst kremvax--reply-author-width 28
+  "The width of the author column in Replies to you.")
+
+(defconst kremvax--reply-subject-width 36
+  "The width of the subject column in Replies to you.")
+
+(defconst kremvax--reply-group-width 24
+  "The most that the group column in Replies to you takes.")
+
+(defvar-keymap kremvax-replies-mode-map
+  :doc "Keys in Kremvax's Replies to you."
+  "RET" #'kremvax-replies-open
+  "SPC" #'kremvax-replies-open
+  "n" #'kremvax-replies-next-unread
+  "p" #'kremvax-replies-previous-unread
+  "N" #'kremvax-replies-next
+  "P" #'kremvax-replies-previous
+  "t" #'kremvax-trust-author
+  "x" #'kremvax-distrust-author
+  "m" #'kremvax-mute-author
+  "M" #'kremvax-mute-thread
+  "/" #'kremvax-reading-mode
+  "g" #'kremvax-sync
+  "q" #'kremvax-replies-quit)
+
+(define-derived-mode kremvax-replies-mode special-mode "Kremvax Replies"
+  "Major mode for Replies to you, the newest first.
+They are the replies to your posts, the posts in threads you started,
+and the posts that mention you, in any group, whether you follow it or
+not.  Each line is one: who wrote it, with their trust marks, its
+subject and group, and how long ago it was.  A dot marks the ones you
+haven't read.
+
+\\<kremvax-replies-mode-map>RET opens the reply on this line in its thread.  That marks the
+whole thread read, and the other replies in it too.  At the end of
+the thread, SPC goes on to the next unread reply, and after the last
+one, to your groups.
+
+\\[kremvax-trust-author] trusts the person who wrote the reply on this line, \\[kremvax-distrust-author] marks
+them as someone you don't trust, \\[kremvax-mute-author] mutes them, and \\[kremvax-mute-thread] mutes the
+thread.  What you mute leaves the list; People unmutes it.  What your
+mutes and the reading mode leave out is counted below the list.
+
+\\{kremvax-replies-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--replies-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--replies-draw)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--replies-header)))
+  (setq truncate-lines t))
+
+(defun kremvax--replies-header ()
+  "The header line of Replies to you."
+  (let ((mode (alist-get 'mode kremvax--replies)))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list "Replies to you"
+                          (and mode (concat "People you don't know: "
+                                            (kremvax--mode-words mode)))
+                          (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
+              " · ")))))
+
+(defun kremvax--reply-line (reply group-width now)
+  "The line for REPLY in Replies to you.
+GROUP-WIDTH is the width of the group column, and its age is counted
+back from NOW."
+  (let ((unread (alist-get 'unread reply)))
+    (propertize
+     (concat " "
+             (if unread
+                 (propertize "●" 'face 'kremvax-unread 'help-echo "unread")
+               " ")
+             " "
+             (kremvax--person-cell (alist-get 'author reply) kremvax--reply-author-width)
+             "  "
+             (propertize (truncate-string-to-width
+                          (or (kremvax--clean-line (alist-get 'subject reply)) "")
+                          kremvax--reply-subject-width nil ?\s "…")
+                         'face (and unread 'kremvax-unread))
+             "  "
+             (truncate-string-to-width (kremvax--clean-line (alist-get 'group reply))
+                                       group-width nil ?\s "…")
+             (format "  %-4s" (kremvax--age (alist-get 'created_at reply) now))
+             (if (and (alist-get 'mentions_you reply)
+                      (not (alist-get 'to_your_post reply))
+                      (not (alist-get 'in_your_thread reply)))
+                 (propertize "  mentions you" 'face 'kremvax-hidden)
+               "")
+             "\n")
+     'kremvax-reply (alist-get 'id reply)
+     'kremvax-unread-count (if unread 1 0))))
+
+(defun kremvax--replies-left-out ()
+  "Lines that count the replies your mutes and the reading mode leave out."
+  (let ((hidden (or (alist-get 'hidden_replies kremvax--replies) 0))
+        (muted (or (alist-get 'muted_replies kremvax--replies) 0)))
+    (propertize
+     (concat
+      (if (> hidden 0)
+          (concat (format " ── %s from people you don't know left out: "
+                          (kremvax--count hidden "post"))
+                  (substitute-command-keys
+                   "\\<kremvax-replies-mode-map>\\[kremvax-reading-mode] changes that\n"))
+        "")
+      (if (> muted 0)
+          (format " ── %s from people or in threads you muted left out\n"
+                  (kremvax--count muted "post"))
+        ""))
+     'face 'kremvax-hidden)))
+
+(defun kremvax--replies-draw ()
+  "Redraw Replies to you from the local store."
+  (setq kremvax--replies (kremvax--run "replies"))
+  (let* ((replies (alist-get 'replies kremvax--replies))
+         (width (min kremvax--reply-group-width
+                     (seq-reduce (lambda (width reply)
+                                   (max width (string-width (kremvax--clean-line
+                                                             (alist-get 'group reply)))))
+                                 replies 5)))
+         (left-out (kremvax--replies-left-out))
+         (now (float-time)))
+    (kremvax--redraw
+     'kremvax-reply
+     (lambda ()
+       (cond
+        ((not (seq-empty-p replies))
+         (insert (propertize
+                  (concat "   "
+                          (string-pad "From" kremvax--reply-author-width) "  "
+                          (string-pad "Subject" kremvax--reply-subject-width) "  "
+                          (string-pad "Group" width) "  Age\n")
+                  'face 'kremvax-hidden))
+         (seq-doseq (reply replies)
+           (insert (kremvax--reply-line reply width now))))
+        ((string-empty-p left-out)
+         (insert "\nNo replies to you yet.  When someone answers one of your posts, posts in a\n"
+                 "thread you started, or mentions you, it shows here after a sync, whatever\n"
+                 "groups you follow.\n")))
+       (insert left-out)))))
+
+;;;###autoload
+(defun kremvax-replies ()
+  "Show the replies to you, the newest first, whatever groups you follow.
+They are the replies to your posts, the posts in threads you started,
+and the posts that mention you."
+  (interactive)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((old (get-buffer "*kremvax replies*"))
+           (buffer (get-buffer-create "*kremvax replies*")))
+      (condition-case err
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'kremvax-replies-mode)
+              (kremvax-replies-mode))
+            (kremvax--replies-draw)
+            (unless old
+              (goto-char (point-min))
+              (or (kremvax--next-line-where 'kremvax-unread-count 1)
+                  (kremvax--next-line-where 'kremvax-reply 1))))
+        (error
+         (unless old
+           (kill-buffer buffer))
+         (signal (car err) (cdr err))))
+      (pop-to-buffer-same-window buffer))))
+
+(defun kremvax--reply-at-point ()
+  "The id of the reply on this line of Replies to you, or an error."
+  (or (get-text-property (line-beginning-position) 'kremvax-reply)
+      (user-error "No reply on this line")))
+
+(defun kremvax-replies-open ()
+  "Open the reply on this line in its thread, and mark the thread read."
+  (interactive nil kremvax-replies-mode)
+  (kremvax-thread-show (kremvax--reply-at-point) t))
+
+(defun kremvax-replies-next-unread ()
+  "Go to the next reply you haven't read."
+  (interactive nil kremvax-replies-mode)
+  (unless (kremvax--next-line-where 'kremvax-unread-count 1)
+    (message "No more unread replies")))
+
+(defun kremvax-replies-previous-unread ()
+  "Go to the previous reply you haven't read."
+  (interactive nil kremvax-replies-mode)
+  (unless (kremvax--next-line-where 'kremvax-unread-count -1)
+    (message "No earlier unread replies")))
+
+(defun kremvax-replies-next ()
+  "Go to the next reply."
+  (interactive nil kremvax-replies-mode)
+  (unless (kremvax--next-line-where 'kremvax-reply 1)
+    (message "No more replies")))
+
+(defun kremvax-replies-previous ()
+  "Go to the previous reply."
+  (interactive nil kremvax-replies-mode)
+  (unless (kremvax--next-line-where 'kremvax-reply -1)
+    (message "No earlier replies")))
+
+(defun kremvax-replies-quit ()
+  "Close Replies to you and go back to where you opened it."
+  (interactive nil kremvax-replies-mode)
+  (quit-window t))
 
 ;;;; Trust and mute
 
@@ -1901,15 +2311,15 @@ open that group's first thread with unread posts."
 (defun kremvax--target (&optional thread)
   "What the keys for trust and mutes act on here, as a plist.
 In a thread it is the post at point; in a thread list, the first post
-of the thread on this line; in People, the person or the thread on
-this line.  The plist holds :person, what names the author to
-`kremvax': the post's id, which it takes as naming its author, or in
-People their npub; :author, the author, as `kremvax --json' prints a
-person; :author-muted, whether you muted them, or `ask' when only
-`kremvax muted' can say; :thread, the id of the thread; :subject, its
-subject; and :thread-muted, whether you muted the thread itself.  With
-THREAD, only the thread is needed, so in a thread, point need not be
-on a post."
+of the thread on this line; in Replies to you, the reply on this line;
+in People, the person or the thread on this line.  The plist holds
+:person, what names the author to `kremvax': the post's id, which it
+takes as naming its author, or in People their npub; :author, the
+author, as `kremvax --json' prints a person; :author-muted, whether
+you muted them, or `ask' when only `kremvax muted' can say; :thread,
+the id of the thread; :subject, its subject; and :thread-muted,
+whether you muted the thread itself.  With THREAD, only the thread is
+needed, so in a thread, point need not be on a post."
   (cond
    ((derived-mode-p 'kremvax-thread-mode)
     (let ((post (or (kremvax--post-at-point)
@@ -1935,9 +2345,18 @@ on a post."
             :thread id
             :subject (alist-get 'subject thread)
             :thread-muted (equal muted "thread"))))
+   ((derived-mode-p 'kremvax-replies-mode)
+    (let* ((id (kremvax--reply-at-point))
+           (reply (seq-find (lambda (reply) (equal (alist-get 'id reply) id))
+                            (alist-get 'replies kremvax--replies))))
+      ;; What you muted isn't listed, so nothing here is muted.
+      (list :person id
+            :author (alist-get 'author reply)
+            :thread (alist-get 'thread reply)
+            :subject (alist-get 'subject reply))))
    ((derived-mode-p 'kremvax-people-mode)
     (kremvax--people-target thread))
-   (t (user-error "Not in a Kremvax thread, thread list or People"))))
+   (t (user-error "Not in a Kremvax thread, thread list, Replies to you or People"))))
 
 (defun kremvax--choose-person (err)
   "Ask which of the people in the `several_people' error ERR you mean.
@@ -2068,7 +2487,8 @@ through others becomes someone you trust yourself.  If you already
 trust them yourself, ask, then stop.  Your trust list is public: the
 change goes to your relays at the next sync.  If you also trust
 someone else by the same name, say so, since anyone can copy a name."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
+               kremvax-people-mode)
   (let ((target (kremvax--target)))
     (if (not (kremvax--trusted-directly-p (plist-get target :author)))
         (kremvax--trust target)
@@ -2084,7 +2504,8 @@ for someone you don't trust, and neither does their own trust list.
 This is kept on this machine, but if you trusted them yourself, it
 asks first, and takes them off your trust list, which changes on your
 relays at the next sync."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
+               kremvax-people-mode)
   (let* ((target (kremvax--target))
          (author (plist-get target :author))
          (direct (kremvax--trusted-directly-p author)))
@@ -2143,7 +2564,8 @@ In a thread list, that is the person who started the thread on this
 line, and in People, the person on this line.  A muted person's posts
 are hidden here.  Mutes are kept on this machine: nothing is
 published."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
+               kremvax-people-mode)
   (let* ((target (kremvax--target))
          (author (plist-get target :author))
          (muted (if (eq (plist-get target :author-muted) 'ask)
@@ -2168,7 +2590,8 @@ published."
 In People, that is the thread on this line.  A muted thread is folded
 away at the end of its group's thread list.  Mutes are kept on this
 machine: nothing is published."
-  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-people-mode)
+  (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
+               kremvax-people-mode)
   (let* ((target (kremvax--target t))
          (muted (plist-get target :thread-muted))
          (result (kremvax--change (if muted "unmute" "mute") "thread"

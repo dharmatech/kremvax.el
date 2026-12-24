@@ -6,11 +6,11 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha6 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha7 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with mentions, the first of the
-features Kremvax has gained since. Kremvax itself is alpha too, so
-expect changes. See [the design](docs/design.md).
+muting, writing, Browse, and People), with the first two of the features
+Kremvax has gained since: mentions, and replies to you. Kremvax itself
+is alpha too, so expect changes. See [the design](docs/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -30,6 +30,11 @@ Kremvax, in Rust.
 - **`M-x kremvax`:** the groups you follow, with their unread posts
   and what the reading mode hides. Offers to make an identity if you
   have none.
+- **Replies to you,** on the first line, or with `R`: who answered one
+  of your posts, posted in a thread you started, or mentioned you, in
+  any group, whether you follow it or not. `RET` opens the reply in its
+  thread, and `SPC` reads on through the others. Each sync says how
+  many are new.
 - **A group's threads:** who started each one, with Kremvax's trust
   marks: `✓`, `✓ via bob`, `✗` for someone you don't trust, and `!`
   for someone using the name of a person you trust under another key.
@@ -60,7 +65,9 @@ Kremvax, in Rust.
   names such as `comp.lang.lisp`, with the threads and posts of the
   last 30 days and how many people post there. `TAB` folds and unfolds a branch, `RET` looks into
   a group without subscribing, and `u` subscribes. The first time, it
-  scans your relays in the background, and `S` scans again.
+  scans your relays in the background, and `S` scans again. A sync
+  brings only the new posts of groups you follow, so in any other group
+  `S` looks for them.
 - **People,** with `T`: you at the top (your name and npub, with `W`
   to copy it, where your secret key and config are, your relays, and
   which Kremvax and kremvax.el are running), then the people you trust,
@@ -72,7 +79,7 @@ Kremvax, in Rust.
   trust spreads.
 - **Gnus's keys:** `n` and `p` to what is unread, `^` to a post's
   parent, and `SPC` to read on through every thread with unread posts,
-  then on to the next group.
+  then on to the next group. Replies to you counts as the first one.
 - **Syncing in the background,** with `g`, when it starts, and after
   you post. You can go on reading while it syncs or scans.
 

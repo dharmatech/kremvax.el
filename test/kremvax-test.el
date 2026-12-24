@@ -44,16 +44,35 @@ and SLEEP how many seconds to wait first."
     (when sleep
       (write-region (number-to-string sleep) nil (concat base ".sleep") nil 'silent))))
 
-(defun kremvax-test--calls ()
-  "Return the arguments the stand-in got, as a string for each call."
-  (let ((file (expand-file-name "calls" kremvax-test--dir)))
-    (and (file-exists-p file)
-         (with-temp-buffer
-           (insert-file-contents file)
-           (split-string (buffer-string) "\n" t)))))
+(defun kremvax-test--calls (&optional all)
+  "Return the arguments the stand-in got, as a string for each call.
+Unless ALL, leave out two that only fill in a drawing: `replies', for
+the line above the groups, and `groups' right after `show', for
+whether you follow a thread's group when there is no groups buffer."
+  (let* ((file (expand-file-name "calls" kremvax-test--dir))
+         (calls (and (file-exists-p file)
+                     (with-temp-buffer
+                       (insert-file-contents file)
+                       (split-string (buffer-string) "\n" t))))
+         (before nil))
+    (if all
+        calls
+      (seq-filter (lambda (call)
+                    (prog1 (not (or (equal call "--json replies")
+                                    (and (equal call "--json groups")
+                                         (not (get-buffer "*kremvax*"))
+                                         (string-prefix-p "--json show " before))))
+                      (setq before call)))
+                  calls))))
+
+(defconst kremvax-test--no-replies
+  "{\"mode\":\"collapse\",\"replies\":[],\"muted_replies\":0,\"hidden_replies\":0}"
+  "What `kremvax replies' prints when nobody has replied to you.")
 
 (defmacro kremvax-test--with-stand-in (&rest body)
-  "Run BODY with `kremvax-program' set to the stand-in."
+  "Run BODY with `kremvax-program' set to the stand-in.
+Unless BODY says otherwise, you follow the groups in groups.json, and
+nobody has replied to you."
   (declare (indent 0) (debug t))
   `(let* ((kremvax-test--dir (make-temp-file "kremvax-test" t))
           (kremvax-program (expand-file-name "kremvax-stand-in" kremvax-test--directory))
@@ -77,6 +96,8 @@ and SLEEP how many seconds to wait first."
            (append (list (concat "KREMVAX_STAND_IN=" kremvax-test--dir) "KREMVAX_HOME")
                    process-environment)))
      (make-directory (expand-file-name "replies" kremvax-test--dir))
+     (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+     (kremvax-test--reply "replies" kremvax-test--no-replies)
      (unwind-protect
          (progn ,@body)
        (dolist (process (list kremvax--sync-process kremvax--scan-process))
@@ -364,11 +385,12 @@ Those waiting for them to end run too."
       (should (derived-mode-p 'kremvax-groups-mode))
       (should (equal (buffer-string)
                      (concat
+                      "         Replies to you    0 threads\n\n"
                       "      2  comp.lang.lisp    4 threads  64 posts hidden\n"
                       "      6  test.kremvax      2 threads  859 posts hidden\n")))
       (should (equal (kremvax--groups-header)
                      " Kremvax · carol · People you don't know: collapsed"))
-      (goto-char (point-min))
+      ;; Point starts on the first line with something unread.
       (should (equal (kremvax--group-at-point) "comp.lang.lisp"))
       (should (eq (get-text-property (search-forward "comp") 'face) 'kremvax-unread))
       (should (eq (get-text-property (search-forward "64") 'face) 'kremvax-hidden)))))
@@ -417,7 +439,6 @@ Those waiting for them to end run too."
     (kremvax-test--start)
     (kremvax)
     (with-current-buffer "*kremvax*"
-      (goto-char (point-min))
       (forward-line 1)
       (should (equal (kremvax--group-at-point) "test.kremvax"))
       (kremvax-test--reply
@@ -428,7 +449,11 @@ Those waiting for them to end run too."
                "{\"group\":\"test.kremvax\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0}]}"))
       (revert-buffer)
       (should (equal (kremvax--group-at-point) "test.kremvax"))
-      (should (= (line-number-at-pos) 3)))))
+      (should (= (line-number-at-pos) 5))
+      ;; Replies to you is a line of its own.
+      (goto-char (point-min))
+      (revert-buffer)
+      (should (bobp)))))
 
 (ert-deftest kremvax-test-seen-groups ()
   (kremvax-test--with-stand-in
@@ -476,7 +501,6 @@ Those waiting for them to end run too."
     (kremvax-test--reply "unsubscribe" (kremvax-test--json "unsubscribe"))
     (kremvax)
     (with-current-buffer "*kremvax*"
-      (goto-char (point-min))
       (forward-line 1)
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
         (call-interactively #'kremvax-unsubscribe)))
@@ -498,6 +522,27 @@ Those waiting for them to end run too."
                            "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":3},"
                            "{\"url\":\"wss://two\",\"connected\":false,\"new\":0}]}")))
                  "Synced: 3 new, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
+
+(ert-deftest kremvax-test-sync-summary-for-you ()
+  ;; Four new replies and two new mentions, following no groups.
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse (kremvax-test--json "sync-replies")))
+                 "Synced: 9 new.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you were fetched"))
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse (kremvax-test--json "sync-nothing")))
+                 "Synced: 0 new.  You follow no groups, so only replies to you were fetched"))
+  (let ((summary (lambda (replies mentions)
+                   (kremvax--sync-summary
+                    (kremvax-test--parse
+                     (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":5}]}"
+                             replies mentions))))))
+    (should (equal (funcall summary "[]" "[]") "Synced: 5 new, 1 sent"))
+    (should (equal (funcall summary "[\"b\"]" "[]")
+                   "Synced: 5 new, 1 sent.  1 new reply to you"))
+    (should (equal (funcall summary "[]" "[\"b\"]")
+                   "Synced: 5 new, 1 sent.  1 new mention of you"))
+    (should (equal (funcall summary "[\"b\",\"c\"]" "[\"d\"]")
+                   "Synced: 5 new, 1 sent.  2 new replies to you and 1 new mention of you"))))
 
 (ert-deftest kremvax-test-sync ()
   (kremvax-test--with-stand-in
@@ -735,10 +780,11 @@ whether the group is followed."
     (kremvax-test--open-threads
      "{\"group\":\"comp.lang.lisp\",\"subscribed\":false,\"mode\":\"everyone\",\"threads\":[]}")
     (should (equal (kremvax--threads-header)
-                   " comp.lang.lisp · People you don't know: shown · not subscribed: u subscribes"))
+                   " comp.lang.lisp · People you don't know: shown · not subscribed"))
     (should (equal (buffer-string)
-                   (concat "\nNo threads seen in comp.lang.lisp yet.  "
-                           "u subscribes to it, and the sync fetches its posts.\n")))
+                   (concat "You don't follow comp.lang.lisp, so a sync doesn't bring its new posts.\n"
+                           "S looks for them now, u subscribes.  Replies to you arrive either way.\n"
+                           "\nNo threads seen in comp.lang.lisp yet.\n")))
     (kremvax-test--reply "subscribe" "{\"group\":\"comp.lang.lisp\",\"changed\":true}")
     (kremvax-test--reply "sync" (kremvax-test--json "sync"))
     (kremvax-threads-toggle-subscription)
@@ -771,7 +817,6 @@ whether the group is followed."
     (kremvax-test--reply "threads" (kremvax-test--json "threads"))
     (kremvax)
     (with-current-buffer "*kremvax*"
-      (goto-char (point-min))
       (kremvax-groups-open))
     (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
     (with-current-buffer "*kremvax: comp.lang.lisp*"
@@ -1416,6 +1461,28 @@ ANSWERS is an error."
     (should (equal (get-text-property (point) 'kremvax-toggle)
                    '(muted . "a7f16cd67b71d780594e9956f3873978548906204bd0af2c97b58ea37dba4d78")))))
 
+(ert-deftest kremvax-test-thread-quit-after-reading-on ()
+  ;; q goes back to the thread being read, not the one opened first.
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads
+     (kremvax-test--thread-list
+      "comp.lang.lisp" (list kremvax-test--thread-id 0)
+      '("d03c1b71f7077eda4bad83b661d7ed862bf4a1291a4cbc267368b5a03b42ea7f" 2)))
+    (kremvax-test--reply "show" (kremvax-test--json "show"))
+    (kremvax-test--reply
+     "show-d03c1b71f7077eda4bad83b661d7ed862bf4a1291a4cbc267368b5a03b42ea7f"
+     (kremvax-test--json "show-new"))
+    (goto-char (kremvax--line-with 'kremvax-thread kremvax-test--thread-id))
+    (set-window-point nil (point))
+    (kremvax-threads-open)
+    (with-current-buffer "*kremvax thread*"
+      (kremvax-thread-next-unread-thread)
+      (kremvax-thread-quit))
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    (should (string-prefix-p "d03c1b71" (save-excursion
+                                          (goto-char (window-point))
+                                          (get-text-property (point) 'kremvax-thread))))))
+
 (ert-deftest kremvax-test-redraw-keeps-point-for-later ()
   (kremvax-test--with-stand-in
     (kremvax-test--open-threads)
@@ -1551,6 +1618,475 @@ ANSWERS is an error."
                    (list (concat "--json unmute author " (make-string 63 ?0) "1")
                          (concat "--json mute thread " (make-string 63 ?0) "1"))))))
 
+;;;; Replies to you
+;;
+;; Recorded as alice, who follows no groups.  replies.json lists six,
+;; the newest first: Rex, nooga and Mara Lindqvist in alice's thread in
+;; test.kremvax, two mentions, and nooga's answer to alice's reply in
+;; comp.lang.lisp.  replies-after.json is the list after reading alice's
+;; thread, show-answers.json.  replies-collapse.json is the list with
+;; strangers collapsed and Rex muted.  show-mentioned.json is a thread
+;; whose last post mentions alice, and show-mentioned-scanned.json the
+;; same thread after a scan brought the answer to that post.
+
+(defconst kremvax-test--rex-reply
+  "dbc2385864a46458e47b7853b095441b3f6ca2767544743cbcaed5a356935e7e"
+  "The id of Rex's reply in alice's thread.")
+
+(defconst kremvax-test--nooga-reply
+  "ee0146f75b1ba2db6f1cd413897abda5b8b5277ebeb76145924bb3d93b64414d"
+  "The id of nooga's reply to Mara Lindqvist in alice's thread.")
+
+(defconst kremvax-test--answered-thread
+  "782d2c08da40d8f7e5519449ab61fc6cf4fd30fce0a0a4765f81ce3edad05198"
+  "The id of alice's thread.")
+
+(defconst kremvax-test--mention-alone
+  "eae33b6b52ddeb1a175a006622632897631825c5cdc49ce3c8d3f2227353e9be"
+  "The id of Don Knuth's mention, the first post of its thread.")
+
+(defconst kremvax-test--mention-below
+  "a7c83cd0a8dfb56e8049083ff2ed1bd7752adbc24eee9ce2bcae36786e5678f5"
+  "The id of nooga's mention, a reply in Mara Lindqvist's thread.")
+
+(defconst kremvax-test--lisp-reply
+  "4a1c8eb0ece71fef7f04593617dd5170ef5d6148fa0a256929f6fbcbb99768be"
+  "The id of nooga's answer to alice's reply.")
+
+(defconst kremvax-test--no-groups "{\"mode\":\"everyone\",\"groups\":[]}"
+  "What `kremvax groups' prints when you follow none.")
+
+(defun kremvax-test--start-replies (&optional json)
+  "Start with no groups and the replies recorded as JSON, or replies.json."
+  (kremvax-test--start)
+  (kremvax-test--reply "groups" kremvax-test--no-groups)
+  (kremvax-test--reply "replies" (kremvax-test--json (or json "replies")))
+  (kremvax-test--reply (concat "show-" kremvax-test--nooga-reply)
+                       (kremvax-test--json "show-answers"))
+  (kremvax-test--reply (concat "show-" kremvax-test--rex-reply)
+                       (kremvax-test--json "show-answers"))
+  (kremvax-test--reply (concat "show-" kremvax-test--mention-below)
+                       (kremvax-test--json "show-mentioned"))
+  (kremvax))
+
+(defun kremvax-test--reply-at-point ()
+  "The id of the reply on this line."
+  (get-text-property (line-beginning-position) 'kremvax-reply))
+
+(ert-deftest kremvax-test-groups-replies ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (should (equal (kremvax-test--calls t)
+                   '("--json version" "--json profile" "--json groups" "--json replies")))
+    (with-current-buffer "*kremvax*"
+      (should (equal (buffer-string)
+                     (concat
+                      "      6  Replies to you    4 threads\n\n"
+                      "You follow no groups yet.  U subscribes to one, such as nostr.apps.kremvax,\n"
+                      "and B browses the groups on your relays.  Replies to you arrive either way.\n")))
+      ;; Point starts there when something is unread, and RET opens it.
+      (should (bobp))
+      (should (eq (get-text-property (+ (point) 9) 'face) 'kremvax-unread))
+      (should-error (call-interactively #'kremvax-unsubscribe) :type 'user-error)
+      (kremvax-groups-open))
+    (should (eq (window-buffer) (get-buffer "*kremvax replies*")))))
+
+(ert-deftest kremvax-test-groups-replies-and-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "replies" (kremvax-test--json "replies-collapse"))
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (should (string-prefix-p
+               (concat "      4  Replies to you    3 threads  1 post hidden\n\n"
+                       "      2  comp.lang.lisp    4 threads  64 posts hidden\n")
+               (buffer-string)))
+      (should (bobp))
+      (kremvax-groups-next-unread)
+      (should (equal (kremvax--group-at-point) "comp.lang.lisp"))
+      (kremvax-groups-previous-unread)
+      (should (bobp))
+      (should (eq (keymap-lookup (current-local-map) "R") #'kremvax-replies)))))
+
+(ert-deftest kremvax-test-groups-start ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply
+     "groups"
+     (concat "{\"mode\":\"everyone\",\"groups\":["
+             "{\"group\":\"a.one\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0},"
+             "{\"group\":\"b.two\",\"threads\":1,\"posts\":3,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0}]}"))
+    (kremvax)
+    ;; With nothing unread, it is the first group, and not Replies to you.
+    (with-current-buffer "*kremvax*"
+      (should (equal (kremvax--group-at-point) "a.one"))
+      (forward-line 1))
+    ;; Coming back keeps the place.
+    (kremvax)
+    (with-current-buffer "*kremvax*"
+      (should (equal (kremvax--group-at-point) "b.two")))))
+
+(ert-deftest kremvax-test-replies ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (should (equal (car (last (kremvax-test--calls t))) "--json replies"))
+    (with-current-buffer "*kremvax replies*"
+      (should (derived-mode-p 'kremvax-replies-mode))
+      (should (equal (kremvax--replies-header)
+                     " Replies to you · People you don't know: shown"))
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--rex-reply))
+      (let ((lines (kremvax-test--lines)))
+        (should (= (length lines) 7))
+        (should (string-match-p "^   From +Subject +Group +Age$" (nth 0 lines)))
+        (should (string-match-p
+                 "^ ● Rex +Who remembers their first terminal\\?   test\\.kremvax  +[0-9a-zA-Z ]+$"
+                 (nth 1 lines)))
+        (should (string-match-p
+                 "^ ● Don Knuth +A question about VT220s +alt\\.folklore\\.computers +[0-9a-z]+ +mentions you$"
+                 (nth 2 lines)))
+        (should (string-match-p "^ ● nooga ✓ +Tabs or spaces\\? .* mentions you$" (nth 3 lines)))
+        (should (string-match-p "^ ● Mara Lindqvist ✓ via nooga +Who remembers" (nth 5 lines)))
+        (should (string-match-p "^ ● nooga ✓ +Macros or functions\\? +comp\\.lang\\.lisp"
+                                (nth 6 lines)))
+        ;; The columns line up.
+        (should (= 1 (length (delete-dups
+                              (mapcar (lambda (line)
+                                        (string-width (substring line 0 (string-match "\\(test\\|alt\\|comp\\)\\." line))))
+                                      (cdr lines)))))))
+      (should-not (string-match-p "left out" (buffer-string))))))
+
+(ert-deftest kremvax-test-replies-left-out ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies "replies-collapse")
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (should (equal (last (kremvax-test--lines) 2)
+                     '(" ── 1 post from people you don't know left out: / changes that"
+                       " ── 1 post from people or in threads you muted left out")))
+      (should-not (string-match-p "Rex\\|Don Knuth" (buffer-string))))
+    ;; With nothing else to list, only the counts show.
+    (kremvax-test--reply
+     "replies" "{\"mode\":\"trusted\",\"replies\":[],\"muted_replies\":0,\"hidden_replies\":950}")
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (should (equal (buffer-string)
+                     " ── 950 posts from people you don't know left out: / changes that\n")))))
+
+(ert-deftest kremvax-test-replies-apostrophes ()
+  ;; `substitute-command-keys' would curl them, as in the help.
+  (kremvax-test--with-stand-in
+    (let ((text-quoting-style 'curve))
+      (kremvax-test--start-replies "replies-collapse")
+      (kremvax-replies)
+      (kremvax-test--reply "threads" (kremvax-test--json "threads-looked-into"))
+      (kremvax-threads "test.kremvax")
+      (kremvax-thread-show kremvax-test--mention-below t)
+      (dolist (name '("*kremvax*" "*kremvax replies*" "*kremvax: test.kremvax*"
+                      "*kremvax thread*"))
+        (with-current-buffer name
+          (should-not (string-match-p "’" (buffer-string)))
+          (unless (equal name "*kremvax*")
+            (should (string-match-p "don't" (buffer-string)))))))))
+
+(ert-deftest kremvax-test-replies-empty ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (should (string-prefix-p "\nNo replies to you yet.  When someone answers" (buffer-string)))
+      (should-error (kremvax-replies-open) :type 'user-error)
+      (should-error (kremvax-trust-author) :type 'user-error))))
+
+(ert-deftest kremvax-test-replies-text ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-test--reply
+     "replies"
+     (string-replace
+      "Macros or functions?"
+      "Terminals I still miss\\u001b[31m\\u202e (was: Who remembers their first terminal?)"
+      (kremvax-test--json "replies")))
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (should (string-match-p "nooga ✓ +Terminals I still miss\\[31m (was: Wh…  comp\\.lang\\.lisp"
+                              (buffer-string))))))
+
+(ert-deftest kremvax-test-replies-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "replies" (kremvax-test--json "not-initialized") 1)
+    (should-error (kremvax-replies) :type 'user-error)
+    (should-not (get-buffer "*kremvax replies*"))))
+
+(ert-deftest kremvax-test-replies-moving ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies "replies-after")
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      ;; It opens on the first unread one, below Rex's.
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--mention-alone))
+      (kremvax-replies-next-unread)
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--mention-below))
+      (kremvax-replies-next-unread)
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--lisp-reply))
+      (should (equal (kremvax-test--messages (kremvax-replies-next-unread)
+                                             (kremvax-replies-next))
+                     '("No more unread replies" "No more replies")))
+      (kremvax-replies-previous)
+      (kremvax-replies-previous)
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--nooga-reply))
+      (kremvax-replies-previous-unread)
+      (kremvax-replies-previous-unread)
+      (should (equal (kremvax-test--messages (kremvax-replies-previous-unread))
+                     '("No earlier unread replies")))
+      (kremvax-replies-previous)
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--rex-reply))
+      (should (equal (kremvax-test--messages (kremvax-replies-previous))
+                     '("No earlier replies"))))))
+
+(ert-deftest kremvax-test-replies-open-and-quit ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (goto-char (kremvax--line-with 'kremvax-reply kremvax-test--nooga-reply))
+      (set-window-point nil (point))
+      (kremvax-test--reply "replies" (kremvax-test--json "replies-after"))
+      (kremvax-replies-open))
+    (should (member (concat "--json show " kremvax-test--nooga-reply) (kremvax-test--calls)))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax thread*"
+      ;; On the reply, and not on Mara's, the first new post.
+      (should (equal (kremvax-test--post-id) kremvax-test--nooga-reply))
+      (should (looking-at-p "nooga ✓ .* · new$"))
+      (should (equal kremvax--thread-id kremvax-test--answered-thread))
+      (kremvax-thread-previous-new)
+      (should (looking-at-p "Mara Lindqvist ✓ via nooga .* · new$"))
+      (kremvax-thread-quit))
+    ;; Back on the same reply, and the whole thread is read.
+    (should (eq (window-buffer) (get-buffer "*kremvax replies*")))
+    (with-current-buffer "*kremvax replies*"
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--nooga-reply))
+      (should (equal (mapcar (lambda (line) (substring line 1 2)) (cdr (kremvax-test--lines)))
+                     '(" " "●" "●" " " " " "●")))
+      (kremvax-replies-quit))
+    (should-not (get-buffer "*kremvax replies*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    (with-current-buffer "*kremvax*"
+      (should (string-prefix-p "      3  Replies to you    4 threads\n" (buffer-string))))))
+
+(ert-deftest kremvax-test-replies-open-folded ()
+  ;; A reply that isn't drawn, however that came about: the first new post.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-test--reply "show" (kremvax-test--json "show-answers"))
+    (kremvax-thread-show "not-there" t)
+    (with-current-buffer "*kremvax thread*"
+      (should (looking-at-p "Mara Lindqvist")))))
+
+(ert-deftest kremvax-test-replies-read-on ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (kremvax-test--reply "replies" (kremvax-test--json "replies-after"))
+    (kremvax-test--reply (concat "show-" kremvax-test--lisp-reply)
+                         (kremvax-test--json "show-answers"))
+    (with-current-buffer "*kremvax replies*"
+      (goto-char (kremvax--line-with 'kremvax-reply kremvax-test--nooga-reply))
+      (kremvax-replies-open))
+    (let ((shown (lambda ()
+                   (substring (car (last (seq-filter
+                                          (lambda (call) (string-prefix-p "--json show" call))
+                                          (kremvax-test--calls))))
+                              12))))
+      (with-current-buffer "*kremvax thread*"
+        ;; Down the list first, past the replies already read.
+        (kremvax-thread-next-unread-thread)
+        (should (equal (funcall shown) kremvax-test--lisp-reply))
+        (should (equal kremvax--reply kremvax-test--lisp-reply)))
+      ;; The one left is above, and it is in a thread of its own.
+      (let ((left (json-parse-string (kremvax-test--json "replies-after")
+                                     :object-type 'alist :null-object nil :false-object nil)))
+        (seq-doseq (reply (alist-get 'replies left))
+          (unless (equal (alist-get 'id reply) kremvax-test--mention-below)
+            (setf (alist-get 'unread reply) nil)))
+        (should (equal (kremvax--next-unread-reply left kremvax-test--lisp-reply "x")
+                       kremvax-test--mention-below))
+        (should-not (kremvax--next-unread-reply
+                     left kremvax-test--lisp-reply
+                     (alist-get 'thread (seq-find (lambda (reply) (alist-get 'unread reply))
+                                                  (alist-get 'replies left)))))))
+    ;; The list shows where you are.
+    (with-current-buffer "*kremvax replies*"
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--lisp-reply)))))
+
+(ert-deftest kremvax-test-replies-then-groups ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (kremvax-replies-open))
+    ;; No reply is unread, and two groups have unread posts.
+    (kremvax-test--reply "replies" (string-replace "\"unread\":true" "\"unread\":false"
+                                                   (kremvax-test--json "replies")))
+    (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+    (kremvax-test--reply "threads" (kremvax-test--thread-list "comp.lang.lisp" '("one" 1)))
+    (kremvax-test--reply "show-one" (kremvax-test--json "show-new"))
+    (with-current-buffer "*kremvax thread*"
+      (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                     '("No more unread replies to you; SPC goes on to comp.lang.lisp")))
+      (kremvax-thread-next-unread-thread))
+    (should-not (get-buffer "*kremvax replies*"))
+    (should (get-buffer "*kremvax: comp.lang.lisp*"))
+    (with-current-buffer "*kremvax thread*"
+      (should-not kremvax--reply)
+      (kremvax-thread-quit))
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))))
+
+(ert-deftest kremvax-test-groups-then-replies ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-test--reply "threads" (kremvax-test--thread-list "comp.lang.lisp"))
+    (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+    (kremvax-test--open-thread "show-new")
+    ;; test.kremvax comes after comp.lang.lisp, and the replies after it.
+    (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                   '("No more unread threads in comp.lang.lisp; SPC goes on to test.kremvax")))
+    (setq kremvax--next-group nil)
+    (kremvax-test--reply "groups" (string-replace "\"unread\":6" "\"unread\":0"
+                                                  (kremvax-test--json "groups")))
+    (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                   '("No more unread threads in comp.lang.lisp; SPC goes on to the replies to you")))
+    (kremvax-thread-next-unread-thread)
+    (should (get-buffer "*kremvax replies*"))
+    (with-current-buffer "*kremvax thread*"
+      (should (equal kremvax--reply kremvax-test--rex-reply))
+      (should (equal (kremvax-test--post-id) kremvax-test--rex-reply)))))
+
+(ert-deftest kremvax-test-replies-no-more ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (kremvax-replies-open))
+    (kremvax-test--reply "replies" (string-replace "\"unread\":true" "\"unread\":false"
+                                                   (kremvax-test--json "replies")))
+    (with-current-buffer "*kremvax thread*"
+      (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                     '("No more unread posts"))))))
+
+(ert-deftest kremvax-test-replies-trust-and-mute ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-replies)
+    (set-buffer "*kremvax replies*")
+    (dolist (key '(("t" . kremvax-trust-author) ("x" . kremvax-distrust-author)
+                   ("m" . kremvax-mute-author) ("M" . kremvax-mute-thread)))
+      (should (eq (keymap-lookup kremvax-replies-mode-map (car key)) (cdr key))))
+    ;; Rex's reply is on this line, and once muted it isn't listed.
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-rex"))
+    (kremvax-test--reply "replies" (kremvax-test--json "replies-collapse"))
+    (should (equal (kremvax-test--messages (kremvax-mute-author))
+                   '("Muted Rex: their posts are hidden here; nothing was published")))
+    (should (member (concat "--json mute author " kremvax-test--rex-reply)
+                    (kremvax-test--calls)))
+    (should-not (kremvax--line-with 'kremvax-reply kremvax-test--rex-reply))
+    ;; The thread is the reply's, and not the reply itself.
+    (goto-char (kremvax--line-with 'kremvax-reply kremvax-test--nooga-reply))
+    (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+    (kremvax-mute-thread)
+    (should (member (concat "--json mute thread " kremvax-test--answered-thread)
+                    (kremvax-test--calls)))
+    ;; Someone you trust yourself: it asks first.
+    (kremvax-test--asking (list nil)
+      (kremvax-trust-author))
+    (should (string-prefix-p "Stop trusting nooga (npub1" (car kremvax-test--questions)))))
+
+(ert-deftest kremvax-test-replies-redraw-with-the-others ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies "replies-collapse")
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (goto-char (kremvax--line-with 'kremvax-reply kremvax-test--lisp-reply)))
+    (kremvax-test--reply "replies" (kremvax-test--json "replies"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-replies"))
+    (should (equal (car (last (kremvax-test--messages
+                                (kremvax-sync)
+                                (kremvax-test--wait-for-sync))))
+                   "Synced: 9 new.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you were fetched"))
+    ;; Two came in above, and point is still on the same reply.
+    (with-current-buffer "*kremvax replies*"
+      (should (= (length (kremvax-test--lines)) 7))
+      (should (equal (kremvax-test--reply-at-point) kremvax-test--lisp-reply)))))
+
+;;;; A group you don't follow
+
+(ert-deftest kremvax-test-thread-not-followed ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-replies)
+    (kremvax-thread-show kremvax-test--mention-below t)
+    (with-current-buffer "*kremvax thread*"
+      (should (equal (car (last (kremvax-test--lines)))
+                     "You don't follow comp.editors, so later posts may be missing: S looks for them"))
+      (should-not (string-match-p "Punched cards had tabs" (buffer-string)))
+      ;; The scan brings the answer below the mention.
+      (kremvax-test--reply (concat "show-" "c0e889d3d63b362aec0312218637d2078839ce4005b335cfcb8edf31c1d01e91")
+                           (kremvax-test--json "show-mentioned-scanned"))
+      (kremvax-test--reply "browse-comp.editors" (kremvax-test--json "scan-editors"))
+      (should (eq (keymap-lookup kremvax-thread-mode-map "S") #'kremvax-scan-group))
+      (should (equal (kremvax-test--messages
+                       (kremvax-scan-group)
+                       (kremvax-test--wait-for-sync))
+                     '("Scanning your relays for comp.editors..."
+                       "Scanned your relays for comp.editors: 1 new post or profile")))
+      (should (member "--json browse comp.editors --scan" (kremvax-test--calls)))
+      (should (string-match-p "Punched cards had tabs" (buffer-string)))
+      (should (equal (kremvax-test--post-id) kremvax-test--mention-below))
+      ;; Once you follow the group, the note goes.
+      (kremvax-test--reply
+       "groups"
+       (string-replace "comp.lang.lisp" "comp.editors" (kremvax-test--json "groups")))
+      (kremvax--refresh-all)
+      (should-not (string-match-p "You don't follow" (buffer-string))))))
+
+(ert-deftest kremvax-test-followed-without-groups-buffer ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show")
+    (should (equal (last (kremvax-test--calls t) 2) '("--json show fcf5629e" "--json groups")))
+    (should kremvax--followed)
+    (should-not (string-match-p "You don't follow" (buffer-string)))
+    (kremvax-test--reply "groups" kremvax-test--no-groups)
+    (revert-buffer)
+    (should (string-match-p "You don't follow comp\\.lang\\.lisp" (buffer-string)))
+    ;; A groups buffer drawn from another home says nothing about this one.
+    (kremvax-test--reply "profile" (kremvax-test--json "profile"))
+    (kremvax)
+    (kremvax-test--reply "groups" (kremvax-test--json "groups"))
+    (should-not (kremvax--followed-p "comp.lang.lisp"))
+    (let ((kremvax-home "/tmp/kremvax-test/other"))
+      (should (kremvax--followed-p "comp.lang.lisp")))))
+
+(ert-deftest kremvax-test-threads-looked-into ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "threads" (kremvax-test--json "threads-looked-into"))
+    (kremvax-threads "test.kremvax")
+    (with-current-buffer "*kremvax: test.kremvax*"
+      (let ((lines (kremvax-test--lines)))
+        (should (equal (seq-take lines 2)
+                       '("You don't follow test.kremvax, so a sync doesn't bring its new posts."
+                         "S looks for them now, u subscribes.  Replies to you arrive either way.")))
+        (should (string-match-p "^   Subject" (nth 2 lines)))
+        (should (string-match-p "^ ● Who remembers their first terminal\\?" (nth 3 lines))))
+      (should (equal (kremvax-test--thread-at-point) "Who remembers their first terminal?"))
+      (should (eq (get-text-property (point-min) 'face) 'kremvax-note))
+      (should (eq (keymap-lookup kremvax-threads-mode-map "S") #'kremvax-scan-group))
+      (kremvax-test--reply "browse-test.kremvax" (kremvax-test--json "scan-editors"))
+      (kremvax-scan-group)
+      (kremvax-test--wait-for-sync))
+    (should (member "--json browse test.kremvax --scan" (kremvax-test--calls)))))
+
 ;;;; Writing
 ;;
 ;; show-before.json is a thread of Guy Steele's with one reply, by Kaz
@@ -1618,7 +2154,6 @@ ANSWERS is an error."
     (kremvax)
     (kremvax-test--reply "post" (kremvax-test--json "post-draft"))
     (with-current-buffer "*kremvax*"
-      (goto-char (point-min))
       (call-interactively #'kremvax-post))
     (should (equal (car (last (kremvax-test--calls))) "--json post comp.lang.lisp --draft"))
     (kremvax-test--draft)
