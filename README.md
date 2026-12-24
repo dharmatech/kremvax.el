@@ -6,11 +6,11 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha8 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha9 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with the first three of the
-features Kremvax has gained since: mentions, replies to you, and likes.
-Kremvax itself is alpha too, so expect changes. See
+muting, writing, Browse, and People), with the first four of the
+features Kremvax has gained since: mentions, replies to you, likes, and
+likes of your posts. Kremvax itself is alpha too, so expect changes. See
 [the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
@@ -36,6 +36,11 @@ Kremvax, in Rust.
   any group, whether you follow it or not. `RET` opens the reply in its
   thread, and `SPC` reads on through the others. Each sync says how
   many are new.
+- **Likes of your posts,** on the second line, or with `L`: which of
+  your posts people like, in any group, and who, the latest like first.
+  A dot marks the posts with new likes, and each sync says how many
+  there are. `RET` opens the post in its thread, and `t`, `x` and `m`
+  trust or mute someone who likes it.
 - **A group's threads:** who started each one, with Kremvax's trust
   marks: `✓`, `✓ via bob`, `✗` for someone you don't trust, and `!`
   for someone using the name of a person you trust under another key.

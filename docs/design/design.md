@@ -22,10 +22,10 @@ repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
 
 ## Summary
 
-- **Seven screens,** each a buffer with its own mode: groups
+- **Eight screens,** each a buffer with its own mode: groups
   (`M-x kremvax`), a group's threads, a thread, a compose buffer,
-  Browse, People for trust and mutes, and Replies to you (added
-  2026-12-24).
+  Browse, People for trust and mutes, and Replies to you and Likes
+  (both added 2026-12-24).
 - **Gnus-like keys:** `n`/`p` to the next and previous unread, `SPC` to
   read on through everything new, `^` to a post's parent, `a` for a new
   thread, `f` or `r` to reply and `F` or `R` to reply quoting, `g` to
@@ -52,6 +52,7 @@ repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
 Kremvax · alice · People you don't know: collapse · synced 12:04
 
       2  Replies to you        3 threads
+      1  Likes                   4 posts
 
      11  comp.lang.lisp        4 threads     64 posts hidden
       6  test.kremvax          2 threads    859 posts hidden
@@ -59,19 +60,22 @@ Kremvax · alice · People you don't know: collapse · synced 12:04
 
 From `groups`. The number is unread posts. "Posts hidden" is what the
 reading mode hides (`hidden_posts`), shown only when it isn't zero. The
-line above the groups, from `replies`, is Replies to you, below. Point
+first line above the groups, from `replies`, is Replies to you, below.
+The second, from `likes --peek`, is Likes, with the number of your posts
+that have new likes, in grey, since there is nothing to read. Point
 starts on the first line with something unread, or else on the first
 group. The header also names the home when it isn't the usual one, so a test
 home under `/tmp` is never mistaken for yours.
 
 | Key | Does |
 |---|---|
-| `RET`, `SPC` | Open the group's threads, or Replies to you |
-| `n`, `p` | Next, previous group with unread posts |
+| `RET`, `SPC` | Open the group's threads, or Replies to you, or Likes |
+| `n`, `p` | Next, previous group with unread posts, or Replies to you; never Likes |
 | `u` | Unsubscribe from the group at point (asks) |
 | `U` | Subscribe to a group by name, completing from the groups seen |
 | `j` | Look into any group without subscribing |
 | `R` | Replies to you |
+| `L` | Likes of your posts |
 | `B` | Browse |
 | `T` | People: whom you trust and don't, and what you muted |
 | `a` | New thread in the group at point |
@@ -146,6 +150,38 @@ gives only the numbers.
 
 What you mute leaves the list, so `m` and `M` are undone in People.
 
+### Likes of your posts
+
+```text
+   Liked by                          Your post                             Group           Age
+ ● Mara Lindqvist ✓ and 1 other      Macros or functions?                  comp.lang.lisp  2m
+   nooga ✓                           A VT220, amber, borrowed from work …  test.kremvax    3h
+ ── 6 likes from people you don't know not counted: / changes that
+```
+
+From `likes`: your posts that people like, in any group, the one with
+the latest like first (added 2026-12-24; see
+[likes-of-your-posts.md](likes-of-your-posts.md)). A thread you started
+shows its subject, and a reply its first words. A dot marks the posts
+with new likes, and those people are named first.
+
+Opening the list runs `likes`, which settles every like. Any other
+redraw runs `likes --peek`, since the list may be out of sight, so what
+a sync brings meanwhile stays new. `q` settles it, unless there is more
+by then than the list shows. The dots stay until the list is opened
+again.
+
+| Key | Does |
+|---|---|
+| `RET`, `SPC` | Open the post in its thread, with point on it |
+| `n`, `p` | Next, previous post with new likes |
+| `N`, `P` | Next, previous post |
+| `L` | Say who likes the post, and whose likes don't count |
+| `t`, `x`, `m` | Trust, don't trust, mute a person who likes the post; asks which one if there are several |
+| `M` | Mute the thread it is in |
+| `/`, `g`, `?` | As in groups |
+| `q` | Back to where you opened it |
+
 ### A thread
 
 ```text
@@ -201,7 +237,7 @@ marks posts as they scroll into view).
 
 | Key | Does |
 |---|---|
-| `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus). From Replies to you, the next unread reply, then your groups; Replies to you counts as the first group |
+| `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus). From Replies to you, the next unread reply, then your groups; Replies to you counts as the first group. From Likes, straight on to the first of those with something unread |
 | `DEL`, `S-SPC` | Scroll back |
 | `n`, `p` | Next, previous new post |
 | `N`, `P` | Next, previous post |
@@ -220,7 +256,7 @@ marks posts as they scroll into view).
 | `w`, `W` | Copy the post's id, the author's `npub`; on a mention, `W` copies that of the person mentioned |
 | `S` | Scan your relays for this group's new posts |
 | `/`, `g`, `?` | As in groups; after a sync the thread reloads if it has new posts |
-| `q` | Back to the threads, or to Replies to you |
+| `q` | Back to the threads, or to Replies to you, or Likes |
 
 After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
 stays on the same line of the same post, or on the post's first line
@@ -469,9 +505,10 @@ callback, for `sync` and `browse --scan`. One of them runs at a time:
 other runs, or a sync after posting, waits for it to end. While one
 runs, the Kremvax buffers show `Kremvax[sync]` or `Kremvax[scan]` in
 the mode line (`mode-line-process`). When a sync ends,
-the echo area says what happened ("Synced: 12 new, 1 sent.  2 new
-replies to you", or how many relays weren't reached; with no groups
-followed, that only replies to you were fetched), the full report goes to `*kremvax sync*`
+the echo area says what happened ("Synced: 12 new posts or updates, 1
+sent.  2 new replies to you.  1 of your posts has new likes", or how many
+relays weren't reached; with no groups followed, that only replies to you
+and likes of your posts were fetched), the full report goes to `*kremvax sync*`
 (each relay, and anything not sent), and the open Kremvax buffers
 redraw. When a scan ends, the echo area says how many new posts or
 profiles it stored, and names each relay that wasn't reached, with its

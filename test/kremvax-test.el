@@ -46,9 +46,10 @@ and SLEEP how many seconds to wait first."
 
 (defun kremvax-test--calls (&optional all)
   "Return the arguments the stand-in got, as a string for each call.
-Unless ALL, leave out two that only fill in a drawing: `replies', for
-the line above the groups, and `groups' right after `show', for
-whether you follow a thread's group when there is no groups buffer."
+Unless ALL, leave out those that only fill in a drawing: `replies' and
+`likes --peek', for the lines above the groups, and `groups' right
+after `show', for whether you follow a thread's group when there is no
+groups buffer."
   (let* ((file (expand-file-name "calls" kremvax-test--dir))
          (calls (and (file-exists-p file)
                      (with-temp-buffer
@@ -58,7 +59,7 @@ whether you follow a thread's group when there is no groups buffer."
     (if all
         calls
       (seq-filter (lambda (call)
-                    (prog1 (not (or (equal call "--json replies")
+                    (prog1 (not (or (member call '("--json replies" "--json likes --peek"))
                                     (and (equal call "--json groups")
                                          (not (get-buffer "*kremvax*"))
                                          (string-prefix-p "--json show " before))))
@@ -69,10 +70,14 @@ whether you follow a thread's group when there is no groups buffer."
   "{\"mode\":\"collapse\",\"replies\":[],\"muted_replies\":0,\"hidden_replies\":0}"
   "What `kremvax replies' prints when nobody has replied to you.")
 
+(defconst kremvax-test--no-likes
+  "{\"mode\":\"collapse\",\"posts\":[],\"muted_likes\":0,\"hidden_likes\":0}"
+  "What `kremvax likes' prints when nobody likes a post of yours.")
+
 (defmacro kremvax-test--with-stand-in (&rest body)
   "Run BODY with `kremvax-program' set to the stand-in.
 Unless BODY says otherwise, you follow the groups in groups.json, and
-nobody has replied to you."
+nobody has replied to you or likes a post of yours."
   (declare (indent 0) (debug t))
   `(let* ((kremvax-test--dir (make-temp-file "kremvax-test" t))
           (kremvax-program (expand-file-name "kremvax-stand-in" kremvax-test--directory))
@@ -98,6 +103,7 @@ nobody has replied to you."
      (make-directory (expand-file-name "replies" kremvax-test--dir))
      (kremvax-test--reply "groups" (kremvax-test--json "groups"))
      (kremvax-test--reply "replies" kremvax-test--no-replies)
+     (kremvax-test--reply "likes" kremvax-test--no-likes)
      (unwind-protect
          (progn ,@body)
        (dolist (process (list kremvax--sync-process kremvax--scan-process))
@@ -385,7 +391,8 @@ Those waiting for them to end run too."
       (should (derived-mode-p 'kremvax-groups-mode))
       (should (equal (buffer-string)
                      (concat
-                      "         Replies to you    0 threads\n\n"
+                      "         Replies to you    0 threads\n"
+                      "         Likes               0 posts\n\n"
                       "      2  comp.lang.lisp    4 threads  64 posts hidden\n"
                       "      6  test.kremvax      2 threads  859 posts hidden\n")))
       (should (equal (kremvax--groups-header)
@@ -449,7 +456,7 @@ Those waiting for them to end run too."
                "{\"group\":\"test.kremvax\",\"threads\":1,\"posts\":1,\"unread\":0,\"hidden_threads\":0,\"hidden_posts\":0}]}"))
       (revert-buffer)
       (should (equal (kremvax--group-at-point) "test.kremvax"))
-      (should (= (line-number-at-pos) 5))
+      (should (= (line-number-at-pos) 6))
       ;; Replies to you is a line of its own.
       (goto-char (point-min))
       (revert-buffer)
@@ -474,7 +481,7 @@ Those waiting for them to end run too."
                      (kremvax-subscribe "sci.math")
                      (kremvax-test--wait-for-sync))
                    '("Subscribed to sci.math; syncing to fetch its posts"
-                     "Synced: 5 new")))
+                     "Synced: 5 new posts or updates")))
     (should (equal (kremvax-test--calls)
                    '("--json version" "--json profile" "--json groups"
                      "--json subscribe sci.math" "--json groups"
@@ -515,34 +522,34 @@ Those waiting for them to end run too."
 
 (ert-deftest kremvax-test-sync-summary ()
   (should (equal (kremvax--sync-summary (kremvax-test--parse (kremvax-test--json "sync")))
-                 "Synced: 5 new"))
+                 "Synced: 5 new posts or updates"))
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse
                    (concat "{\"sent\":[\"a\",\"b\"],\"unsent\":[{\"id\":\"c\",\"error\":\"no\"}],"
                            "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":3},"
                            "{\"url\":\"wss://two\",\"connected\":false,\"new\":0}]}")))
-                 "Synced: 3 new, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
+                 "Synced: 3 new posts or updates, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
 
 (ert-deftest kremvax-test-sync-summary-for-you ()
   ;; Four new replies and two new mentions, following no groups.
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse (kremvax-test--json "sync-replies")))
-                 "Synced: 9 new.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you were fetched"))
+                 "Synced: 9 new posts or updates.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse (kremvax-test--json "sync-nothing")))
-                 "Synced: 0 new.  You follow no groups, so only replies to you were fetched"))
+                 "Synced: nothing new.  You follow no groups, so only replies to you and likes of your posts were fetched"))
   (let ((summary (lambda (replies mentions)
                    (kremvax--sync-summary
                     (kremvax-test--parse
                      (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":5}]}"
                              replies mentions))))))
-    (should (equal (funcall summary "[]" "[]") "Synced: 5 new, 1 sent"))
+    (should (equal (funcall summary "[]" "[]") "Synced: 5 new posts or updates, 1 sent"))
     (should (equal (funcall summary "[\"b\"]" "[]")
-                   "Synced: 5 new, 1 sent.  1 new reply to you"))
+                   "Synced: 5 new posts or updates, 1 sent.  1 new reply to you"))
     (should (equal (funcall summary "[]" "[\"b\"]")
-                   "Synced: 5 new, 1 sent.  1 new mention of you"))
+                   "Synced: 5 new posts or updates, 1 sent.  1 new mention of you"))
     (should (equal (funcall summary "[\"b\",\"c\"]" "[\"d\"]")
-                   "Synced: 5 new, 1 sent.  2 new replies to you and 1 new mention of you"))))
+                   "Synced: 5 new posts or updates, 1 sent.  2 new replies to you and 1 new mention of you"))))
 
 (ert-deftest kremvax-test-sync ()
   (kremvax-test--with-stand-in
@@ -1329,7 +1336,7 @@ ANSWERS is an error."
                      (kremvax-test--messages
                        (kremvax-trust-author)
                        (kremvax-test--wait-for-sync)))
-                   '("Syncing; try again when it ends" "Synced: 5 new")))
+                   '("Syncing; try again when it ends" "Synced: 5 new posts or updates")))
     (should (equal (seq-remove (lambda (call) (string-prefix-p "--json show" call))
                                (kremvax-test--calls))
                    '("--json version"
@@ -1677,13 +1684,16 @@ ANSWERS is an error."
   (kremvax-test--with-stand-in
     (kremvax-test--start-replies)
     (should (equal (kremvax-test--calls t)
-                   '("--json version" "--json profile" "--json groups" "--json replies")))
+                   '("--json version" "--json profile" "--json groups" "--json replies"
+                     "--json likes --peek")))
     (with-current-buffer "*kremvax*"
       (should (equal (buffer-string)
                      (concat
-                      "      6  Replies to you    4 threads\n\n"
+                      "      6  Replies to you    4 threads\n"
+                      "         Likes               0 posts\n\n"
                       "You follow no groups yet.  U subscribes to one, such as nostr.apps.kremvax,\n"
-                      "and B browses the groups on your relays.  Replies to you arrive either way.\n")))
+                      "and B browses the groups on your relays.  Replies to you and likes of\n"
+                      "your posts arrive either way.\n")))
       ;; Point starts there when something is unread, and RET opens it.
       (should (bobp))
       (should (eq (get-text-property (+ (point) 9) 'face) 'kremvax-unread))
@@ -1698,7 +1708,8 @@ ANSWERS is an error."
     (kremvax)
     (with-current-buffer "*kremvax*"
       (should (string-prefix-p
-               (concat "      4  Replies to you    3 threads  1 post hidden\n\n"
+               (concat "      4  Replies to you    3 threads  1 post hidden\n"
+                       "         Likes               0 posts\n\n"
                        "      2  comp.lang.lisp    4 threads  64 posts hidden\n")
                (buffer-string)))
       (should (bobp))
@@ -1781,9 +1792,11 @@ ANSWERS is an error."
       (kremvax-replies)
       (kremvax-test--reply "threads" (kremvax-test--json "threads-looked-into"))
       (kremvax-threads "test.kremvax")
-      (kremvax-thread-show kremvax-test--mention-below t)
+      (kremvax-thread-show kremvax-test--mention-below 'replies)
+      (kremvax-test--reply "likes" (kremvax-test--json "likes-collapse"))
+      (kremvax-likes)
       (dolist (name '("*kremvax*" "*kremvax replies*" "*kremvax: test.kremvax*"
-                      "*kremvax thread*"))
+                      "*kremvax thread*" "*kremvax likes*"))
         (with-current-buffer name
           (should-not (string-match-p "’" (buffer-string)))
           (unless (equal name "*kremvax*")
@@ -1881,7 +1894,7 @@ ANSWERS is an error."
   (kremvax-test--with-stand-in
     (kremvax-test--start-replies)
     (kremvax-test--reply "show" (kremvax-test--json "show-answers"))
-    (kremvax-thread-show "not-there" t)
+    (kremvax-thread-show "not-there" 'replies)
     (with-current-buffer "*kremvax thread*"
       (should (looking-at-p "Mara Lindqvist")))))
 
@@ -2014,18 +2027,545 @@ ANSWERS is an error."
     (should (equal (car (last (kremvax-test--messages
                                 (kremvax-sync)
                                 (kremvax-test--wait-for-sync))))
-                   "Synced: 9 new.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you were fetched"))
+                   "Synced: 9 new posts or updates.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
     ;; Two came in above, and point is still on the same reply.
     (with-current-buffer "*kremvax replies*"
       (should (= (length (kremvax-test--lines)) 7))
       (should (equal (kremvax-test--reply-at-point) kremvax-test--lisp-reply)))))
+
+;;;; Likes of your posts
+;;
+;; likes.json is what `kremvax likes' gave alice: four of her posts that
+;; people like, three of them with new likes, one in each group.  Mara
+;; Lindqvist is new on the first, along with someone with no profile, and
+;; Bill Joy on the second, which three others liked before.  The third is
+;; liked by Dan Ingalls and by someone else called nooga, both new.
+;; likes-seen.json is the list after that, with nothing new.  In
+;; likes-arrived.json Don Knuth has liked the fourth post since, and in
+;; likes-taken-back.json Bill Joy has also taken his like back.
+;; likes-collapse.json is the list with strangers collapsed and the other
+;; nooga muted, and likes-flood.json the list after 2,500 new keys liked
+;; the second post.  sync-likes.json is the sync that brought the first,
+;; and show-hum.json the thread of the first post.
+
+(defconst kremvax-test--hum
+  "470788830a69c47011a731f13a2d1186583163746dbad80052d9bc58018c7c80"
+  "The id of alice's reply about VT220s, first in likes.json.")
+
+(defconst kremvax-test--amber
+  "7757680037fcf134922ffc74ff63206a70d62965a56690e62bab4ce7223ce875"
+  "The id of alice's reply about her first terminal.")
+
+(defconst kremvax-test--tabs
+  "64f5fc467e14449717fe31bd053ea2fb606260d204ea77a2f3e1834123ac1dc7"
+  "The id of the thread alice started about tabs.")
+
+(defconst kremvax-test--macros
+  "7a7d8179ef98d1b3da9352b70e1243e6623390d7a8ddc8f6291579545075cafa"
+  "The id of the thread alice started about macros, last in likes.json.")
+
+(defun kremvax-test--start-likes (&optional json)
+  "Start with the likes recorded as JSON, or likes.json, which are new.
+Once the list has been opened, nothing is new."
+  (kremvax-test--start)
+  (kremvax-test--reply "likes---peek.once" (kremvax-test--json (or json "likes")))
+  (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-seen"))
+  (kremvax-test--reply "likes" (kremvax-test--json (or json "likes")))
+  (kremvax-test--reply "show" (kremvax-test--json "show-hum"))
+  (kremvax))
+
+(defun kremvax-test--liked-post-at-point ()
+  "The id of the liked post on this line."
+  (get-text-property (line-beginning-position) 'kremvax-liked-post))
+
+(defun kremvax-test--dots ()
+  "Whether each post in Likes has a dot, as a list."
+  (with-current-buffer "*kremvax likes*"
+    (mapcar (lambda (line) (string-prefix-p " ●" line))
+            (seq-filter (lambda (line) (string-match-p "^ [● ] [^ ─]" line))
+                        (cdr (kremvax-test--lines))))))
+
+(defun kremvax-test--likes-line ()
+  "The line for Likes in the groups buffer."
+  (with-current-buffer "*kremvax*"
+    (nth 1 (kremvax-test--lines))))
+
+(defun kremvax-test--settled-p ()
+  "Whether Kremvax was told, by `likes' without --peek, that likes were seen."
+  (member "--json likes" (kremvax-test--calls)))
+
+(ert-deftest kremvax-test-groups-likes ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    ;; Only looking: the likes stay new.
+    (should (equal (kremvax-test--calls t)
+                   '("--json version" "--json profile" "--json groups" "--json replies"
+                     "--json likes --peek")))
+    (with-current-buffer "*kremvax*"
+      (should (string-prefix-p
+               (concat "         Replies to you    0 threads\n"
+                       "      3  Likes               4 posts\n\n"
+                       "      2  comp.lang.lisp    4 threads  64 posts hidden\n")
+               (buffer-string)))
+      ;; Quieter than unread posts, and `n' passes it by.
+      (kremvax-test--find "Likes")
+      (should (eq (get-text-property (+ (point) 6) 'face) 'kremvax-hidden))
+      (should-not (get-text-property (+ (point) 9) 'face))
+      (goto-char (point-min))
+      (kremvax-groups-next-unread)
+      (should (equal (kremvax--group-at-point) "comp.lang.lisp"))
+      (should (equal (kremvax-test--messages (kremvax-groups-previous-unread))
+                     '("No earlier groups with unread posts")))
+      ;; RET there opens it, and a redraw keeps point there.
+      (kremvax-test--find "Likes")
+      (revert-buffer)
+      (should (looking-at-p " +Likes"))
+      (should-error (call-interactively #'kremvax-unsubscribe) :type 'user-error)
+      (kremvax-groups-open))
+    (should (eq (window-buffer) (get-buffer "*kremvax likes*")))))
+
+(ert-deftest kremvax-test-likes ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (should (kremvax-test--settled-p))
+    ;; The number goes at once.
+    (should (equal (kremvax-test--likes-line) "         Likes               4 posts"))
+    (with-current-buffer "*kremvax likes*"
+      (should (derived-mode-p 'kremvax-likes-mode))
+      (should (equal (kremvax--likes-header)
+                     " Likes of your posts · People you don't know: shown"))
+      (should (equal (kremvax-test--liked-post-at-point) kremvax-test--hum))
+      (let ((lines (kremvax-test--lines)))
+        (should (= (length lines) 5))
+        (should (string-match-p "^   Liked by +Your post +Group +Age$" (nth 0 lines)))
+        ;; A reply shows its first words, and a thread its subject.
+        (should (string-match-p
+                 "^ ● Mara Lindqvist ✓ and 1 other  +It hummed in B flat\\. +alt\\.folklore\\.computers  [0-9a-zA-Z ]+$"
+                 (nth 1 lines)))
+        ;; The person whose like is new comes before those you trust.
+        (should (string-match-p
+                 "^ ● Bill Joy and 3 others  +A VT220, amber, borrowed from work …  test\\.kremvax "
+                 (nth 2 lines)))
+        (should (string-match-p
+                 "^ ● nooga ! and Dan Ingalls  +Tabs or spaces, 1978 edition +comp\\.editors "
+                 (nth 3 lines)))
+        (should (string-match-p
+                 "^   Mara Lindqvist ✓ and Bill Joy  +Macros or functions\\? +comp\\.lang\\.lisp "
+                 (nth 4 lines)))
+        ;; The columns line up.
+        (should (= 1 (length (delete-dups
+                              (mapcar (lambda (line)
+                                        (string-width
+                                         (substring line 0 (string-match "\\(test\\|alt\\|comp\\)\\.[a-z.]+  " line))))
+                                      (cdr lines)))))))
+      (should-not (string-match-p "not counted" (buffer-string)))
+      ;; Bold only where there are new likes, and the marks keep their colours.
+      (kremvax-test--find "Mara Lindqvist ✓ and 1 other")
+      (should (memq 'kremvax-unread (ensure-list (get-text-property (+ (point) 3) 'face))))
+      (search-forward "✓")
+      (should (equal (get-text-property (1- (point)) 'face) '(kremvax-trusted kremvax-unread)))
+      (should (equal (substring-no-properties (get-text-property (1- (point)) 'help-echo))
+                     "Mara Lindqvist ✓ and 1 other like this"))
+      (kremvax-test--find "Macros")
+      (should-not (get-text-property (+ (point) 3) 'face)))))
+
+(ert-deftest kremvax-test-likes-keep-their-dots ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (let ((before (with-current-buffer "*kremvax likes*" (buffer-string))))
+      ;; Kremvax says that nothing is new now.
+      (kremvax--refresh-all)
+      (with-current-buffer "*kremvax likes*"
+        (should (equal (replace-regexp-in-string "  [^ ]+ *$" "" (buffer-string))
+                       (replace-regexp-in-string "  [^ ]+ *$" "" before)))))
+    (should (equal (kremvax-test--dots) '(t t t nil)))
+    ;; Until you open it again.
+    (kremvax-test--reply "likes" (kremvax-test--json "likes-seen"))
+    (kremvax-likes)
+    (should (equal (kremvax-test--dots) '(nil nil nil nil)))
+    (with-current-buffer "*kremvax likes*"
+      (should (equal (kremvax-test--liked-post-at-point) kremvax-test--hum))
+      (should (string-match-p "^   nooga ✓ and 3 others " (buffer-string))))))
+
+(ert-deftest kremvax-test-likes-arrive ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (delete-file (expand-file-name "calls" kremvax-test--dir))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-likes"))
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-arrived"))
+    (with-current-buffer "*kremvax likes*"
+      (goto-char (kremvax--line-with 'kremvax-liked-post kremvax-test--tabs))
+      (set-window-point nil (point)))
+    (kremvax-sync)
+    (kremvax-test--wait-for-sync)
+    ;; It is marked, and still new, and point stays.
+    (should-not (kremvax-test--settled-p))
+    (should (equal (kremvax-test--dots) '(t t t t)))
+    (should (equal (kremvax-test--likes-line) "      1  Likes               4 posts"))
+    (with-current-buffer "*kremvax likes*"
+      (should (string-match-p "^ ● Don Knuth and 2 others +Macros or functions" (nth 1 (kremvax-test--lines))))
+      (should (equal (kremvax-test--liked-post-at-point) kremvax-test--tabs))
+      ;; Leaving the list settles it.
+      (kremvax-test--reply "likes---peek.once" (kremvax-test--json "likes-arrived"))
+      (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-seen"))
+      (kremvax-likes-quit))
+    (should (kremvax-test--settled-p))
+    (should-not (get-buffer "*kremvax likes*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    (should (equal (kremvax-test--likes-line) "         Likes               4 posts"))))
+
+(ert-deftest kremvax-test-likes-quit-leaves-others-new ()
+  ;; The graphical client brought a like since the list was drawn.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (kremvax--refresh-all)
+    (delete-file (expand-file-name "calls" kremvax-test--dir))
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-arrived"))
+    (with-current-buffer "*kremvax likes*"
+      (kremvax-likes-quit))
+    (should-not (kremvax-test--settled-p))
+    (should-not (get-buffer "*kremvax likes*"))))
+
+(ert-deftest kremvax-test-likes-quit-at-once ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (let ((calls (kremvax-test--calls t)))
+      (with-current-buffer "*kremvax likes*"
+        (kremvax-likes-quit))
+      ;; Opening it settled everything.
+      (should (equal (kremvax-test--calls t) calls)))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    ;; An error doesn't keep it open.
+    (kremvax-likes)
+    (kremvax--refresh-all)
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "not-initialized") 1)
+    (with-current-buffer "*kremvax likes*"
+      (should (= 1 (length (kremvax-test--messages (kremvax-likes-quit))))))
+    (should-not (get-buffer "*kremvax likes*"))))
+
+(ert-deftest kremvax-test-likes-taken-back ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-taken-back"))
+    (kremvax--refresh-all)
+    ;; Bill Joy's was the only new one on that post, now last.
+    (should (equal (kremvax-test--dots) '(t t t nil)))
+    (with-current-buffer "*kremvax likes*"
+      (should (string-match-p "^   nooga ✓ and 2 others +A VT220"
+                              (car (last (kremvax-test--lines))))))))
+
+(ert-deftest kremvax-test-likes-left-out ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes "likes-collapse")
+    (should (equal (kremvax-test--likes-line) "         Likes               3 posts"))
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (should (equal (last (kremvax-test--lines) 2)
+                     '(" ── 6 likes from people you don't know not counted: / changes that"
+                       " ── 1 like from people or in threads you muted not counted")))
+      (should-not (string-match-p "Bill Joy\\|Tabs" (buffer-string)))
+      (should (string-match-p "^   nooga ✓  +A VT220" (buffer-string)))
+      (goto-char (kremvax--line-with 'kremvax-liked-post kremvax-test--amber))
+      (should (equal (kremvax-test--who-likes)
+                     "nooga ✓ likes this.  Not counted: 2 from people you don't know")))
+    ;; With nothing else to list, only the counts show.
+    (kremvax-test--reply
+     "likes" "{\"mode\":\"trusted\",\"posts\":[],\"muted_likes\":0,\"hidden_likes\":950}")
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (should (equal (buffer-string)
+                     " ── 950 likes from people you don't know not counted: / changes that\n")))))
+
+(ert-deftest kremvax-test-likes-strangers-shown-again ()
+  ;; A dot goes with the people who were new, and comes back with them.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-collapse"))
+    (kremvax--refresh-all)
+    (should (equal (kremvax-test--dots) '(t nil nil)))
+    (kremvax-test--reply "likes---peek" (kremvax-test--json "likes-seen"))
+    (kremvax--refresh-all)
+    (should (equal (kremvax-test--dots) '(t t t nil)))))
+
+(ert-deftest kremvax-test-likes-flood ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes "likes-flood")
+    ;; One post, however many people like it.
+    (should (equal (kremvax-test--likes-line) "      1  Likes               4 posts"))
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (should (string-match-p "^ ● nooga ✓ and 2002 others +A VT220" (nth 1 (kremvax-test--lines)))))
+    ;; Kremvax names only ten of them, so the dot stays after a redraw.
+    (kremvax-test--reply "likes---peek"
+                         (string-replace "\"new\":2000" "\"new\":0" (kremvax-test--json "likes-flood")))
+    (kremvax--refresh-all)
+    (should (equal (kremvax-test--dots) '(t nil nil nil)))))
+
+(ert-deftest kremvax-test-likes-empty ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax)
+    (should (equal (kremvax-test--likes-line) "         Likes               0 posts"))
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (should (string-prefix-p "\nNo likes yet.  When someone likes one of your posts" (buffer-string)))
+      (dolist (command '(kremvax-likes-open kremvax-who-likes kremvax-trust-author
+                                            kremvax-mute-author kremvax-mute-thread))
+        (should-error (call-interactively command) :type 'user-error)))))
+
+(ert-deftest kremvax-test-likes-error ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "version" (kremvax-test--json "version"))
+    (kremvax-test--reply "likes" (kremvax-test--json "not-initialized") 1)
+    (should-error (kremvax-likes) :type 'user-error)
+    (should-not (get-buffer "*kremvax likes*"))))
+
+(defun kremvax-test--liker (name &rest more)
+  "A person called NAME, with MORE fields, or with only a key if nil."
+  `((name . ,(or name "npub1f99hdq…24q8"))
+    (npub . "npub1f99hdq58hn74huaxa6kzp2a4sfx4ttrz7j8as6g2uulthaza6ptsaf24q8")
+    (pubkey . ,(format "key of %s" name))
+    ,@more))
+
+(ert-deftest kremvax-test-likers-cell ()
+  (let ((cell (lambda (count &rest people)
+                (let ((text (kremvax--likers-cell
+                             `((id . "1") (likes (count . ,count) (people . ,(vconcat people)))))))
+                  (should (<= (string-width text) kremvax--likers-width))
+                  (substring-no-properties text))))
+        (nooga (kremvax-test--liker "nooga" '(trusted . t)))
+        (long "Someone With Quite a Long Name of Their Own"))
+    (should (equal (funcall cell 1 nooga) "nooga ✓"))
+    (should (equal (funcall cell 1 (kremvax-test--liker nil)) "Someone"))
+    (should (equal (funcall cell 2 (kremvax-test--liker nil) (kremvax-test--liker nil)) "2 people"))
+    (should (equal (funcall cell 1747 (kremvax-test--liker nil)) "1747 people"))
+    (should (equal (funcall cell 2 nooga (kremvax-test--liker nil)) "nooga ✓ and 1 other"))
+    (should (equal (funcall cell 2 nooga (kremvax-test--liker "Rex" '(distrusted . t)))
+                   "nooga ✓ and Rex ✗"))
+    (should (equal (funcall cell 3 nooga (kremvax-test--liker "Rex")) "nooga ✓ and 2 others"))
+    ;; A long name is cut, and the marks and the number stay.
+    (should (equal (funcall cell 1 (kremvax-test--liker long '(shares_trusted_name . t)))
+                   "Someone With Quite a Long Nam… !"))
+    (should (equal (funcall cell 2 nooga (kremvax-test--liker long)) "nooga ✓ and 1 other"))
+    (should (equal (funcall cell 1748 (kremvax-test--liker long '(trusted . t)))
+                   "Someone With … ✓ and 1747 others"))
+    ;; Names are cleaned.
+    (should (equal (funcall cell 1 (kremvax-test--liker (concat "Re" (string #x202e) "x\n\e[31m")))
+                   "Rex [31m"))))
+
+(ert-deftest kremvax-test-liked-post-title ()
+  (let ((title (lambda (id excerpt)
+                 (kremvax--liked-post-title
+                  `((id . ,id) (thread . "1") (subject . "Tabs\e or\nspaces?") (excerpt . ,excerpt))))))
+    (should (equal (funcall title "1" "I found a manual.") "Tabs or spaces?"))
+    (should (equal (funcall title "2" (concat "It\thummed" (string #x202e) "."))
+                   "It hummed."))
+    ;; A reply that only quotes.
+    (should (equal (funcall title "2" "") "Tabs or spaces?"))))
+
+(ert-deftest kremvax-test-likes-who ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (set-buffer "*kremvax likes*")
+    (should (eq (keymap-lookup (current-local-map) "L") #'kremvax-who-likes))
+    ;; It is a group you don't follow, and likes of your posts arrive there.
+    (pcase-dolist (`(,id . ,said)
+                   `((,kremvax-test--hum . "Mara Lindqvist ✓ and 1 other like this")
+                     (,kremvax-test--amber . "nooga ✓, Dan Ingalls, Bill Joy and 1 other like this")
+                     (,kremvax-test--tabs . "nooga (not the nooga you trust) and Dan Ingalls like this")
+                     (,kremvax-test--macros . "Mara Lindqvist ✓ and Bill Joy like this")))
+      (goto-char (kremvax--line-with 'kremvax-liked-post id))
+      (should (equal (kremvax-test--who-likes) said)))))
+
+(ert-deftest kremvax-test-likes-moving ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (set-buffer "*kremvax likes*")
+    (kremvax-likes-next-new)
+    (kremvax-likes-next-new)
+    (should (equal (kremvax-test--liked-post-at-point) kremvax-test--tabs))
+    (should (equal (kremvax-test--messages (kremvax-likes-next-new))
+                   '("No more posts with new likes")))
+    (kremvax-likes-next)
+    (should (equal (kremvax-test--liked-post-at-point) kremvax-test--macros))
+    (should (equal (kremvax-test--messages (kremvax-likes-next)) '("No more posts")))
+    (kremvax-likes-previous-new)
+    (should (equal (kremvax-test--liked-post-at-point) kremvax-test--tabs))
+    (kremvax-likes-previous)
+    (kremvax-likes-previous)
+    (should (equal (kremvax-test--liked-post-at-point) kremvax-test--hum))
+    (should (equal (kremvax-test--messages (kremvax-likes-previous-new) (kremvax-likes-previous))
+                   '("No earlier posts with new likes" "No earlier posts")))))
+
+(ert-deftest kremvax-test-likes-open-and-quit ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (kremvax-likes-open))
+    (should (member (concat "--json show " kremvax-test--hum) (kremvax-test--calls)))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax thread*"
+      ;; On alice's post, and not at the top.
+      (should (equal (kremvax-test--post-id) kremvax-test--hum))
+      (should (looking-at-p "alice · .* · ♡ 2$"))
+      (should kremvax--liked)
+      (should-not kremvax--reply)
+      (kremvax-thread-quit))
+    ;; Back on the same line, with the dots as they were.
+    (should (eq (window-buffer) (get-buffer "*kremvax likes*")))
+    (should (equal (kremvax-test--dots) '(t t t nil)))
+    (with-current-buffer "*kremvax likes*"
+      (should (equal (kremvax-test--liked-post-at-point) kremvax-test--hum))
+      (kremvax-likes-quit))
+    (should-not (get-buffer "*kremvax likes*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax*")))
+    ;; A thread opened from anywhere else isn't from Likes.
+    (kremvax-thread-show kremvax-test--hum)
+    (should-not (buffer-local-value 'kremvax--liked (get-buffer "*kremvax thread*")))))
+
+(ert-deftest kremvax-test-likes-read-on ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (kremvax-likes-open))
+    (delete-file (expand-file-name "calls" kremvax-test--dir))
+    (kremvax-test--reply "threads" (kremvax-test--thread-list "comp.lang.lisp" '("one" 1)))
+    (kremvax-test--reply "show-one" (kremvax-test--json "show-new"))
+    (with-current-buffer "*kremvax thread*"
+      ;; Replies to you first, when some are unread.
+      (kremvax-test--reply "replies" (kremvax-test--json "replies"))
+      (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                     '("End of the thread; SPC goes on to the replies to you")))
+      (setq kremvax--next-group nil)
+      (kremvax-test--reply "replies" kremvax-test--no-replies)
+      (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                     '("End of the thread; SPC goes on to comp.lang.lisp")))
+      ;; Not the other threads of this group, which you don't follow.
+      (should-not (seq-find (lambda (call) (string-prefix-p "--json threads" call))
+                            (kremvax-test--calls)))
+      (kremvax-thread-next-unread-thread))
+    ;; The list closes, but nothing that came meanwhile counts as seen.
+    (should-not (get-buffer "*kremvax likes*"))
+    (should-not (kremvax-test--settled-p))
+    (with-current-buffer "*kremvax thread*"
+      (should-not kremvax--liked)
+      (kremvax-thread-quit))
+    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*")))
+    ;; With nothing unread anywhere.
+    (kremvax-likes)
+    (with-current-buffer "*kremvax likes*"
+      (kremvax-likes-open))
+    (kremvax-test--reply "groups" kremvax-test--no-groups)
+    (with-current-buffer "*kremvax thread*"
+      (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
+                     '("No more unread posts"))))))
+
+(defmacro kremvax-test--choosing (choice &rest body)
+  "Run BODY, and answer the question which person with CHOICE.
+Return the question and the choices offered."
+  (declare (indent 1) (debug t))
+  `(let ((asked nil))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt table &rest _)
+                  (setq asked (cons prompt (all-completions "" table)))
+                  ,choice)))
+       ,@body)
+     (mapcar #'substring-no-properties asked)))
+
+(ert-deftest kremvax-test-likes-trust-and-mute ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes)
+    (kremvax-likes)
+    (set-buffer "*kremvax likes*")
+    (dolist (key '(("t" . kremvax-trust-author) ("x" . kremvax-distrust-author)
+                   ("m" . kremvax-mute-author) ("M" . kremvax-mute-thread)))
+      (should (eq (keymap-lookup kremvax-likes-mode-map (car key)) (cdr key))))
+    ;; Two people like this one, so it asks.
+    (goto-char (kremvax--line-with 'kremvax-liked-post kremvax-test--tabs))
+    (kremvax-test--reply "mute-author" (kremvax-test--json "mute-copy"))
+    (let ((messages nil))
+      (should (equal (kremvax-test--choosing "nooga ! (npub1hkn6fn…4yvd)"
+                       (setq messages (kremvax-test--messages (kremvax-mute-author))))
+                     '("Mute which of them? "
+                       "nooga ! (npub1hkn6fn…4yvd)" "Dan Ingalls (npub1vrstu0…ua88)")))
+      (should (equal messages
+                     '("Muted nooga: their posts are hidden here; nothing was published"))))
+    (should (member "--json mute author npub1hkn6fn69a0j5rulppuvhhptr9vtlp55jszkk6zgk4yepwhrq0huqxq4yvd"
+                    (kremvax-test--calls)))
+    ;; Someone without a name is offered by key, and nobody is the default.
+    (goto-char (kremvax--line-with 'kremvax-liked-post kremvax-test--hum))
+    (let ((asked (kremvax-test--choosing ""
+                   (should-error (kremvax-trust-author) :type 'user-error))))
+      (should (equal (car asked) "Trust which of them? "))
+      (should (equal (cdr asked) '("Mara Lindqvist ✓ (npub1a3j4r0…5zu8)" "npub1xqvxr8…stvy"))))
+    (should (equal (car (kremvax-test--choosing ""
+                          (should-error (kremvax-distrust-author) :type 'user-error)))
+                   "Don't trust which of them? "))
+    ;; The thread, and not the post, without asking.
+    (kremvax-test--reply "mute-thread" (kremvax-test--json "mute-thread"))
+    (should-not (kremvax-test--choosing "" (kremvax-mute-thread)))
+    (let ((thread (alist-get 'thread (kremvax--liked-post-at-point))))
+      (should-not (equal thread kremvax-test--hum))
+      (should (member (concat "--json mute thread " thread) (kremvax-test--calls))))))
+
+(ert-deftest kremvax-test-likes-one-person ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes "likes-collapse")
+    (kremvax-likes)
+    (set-buffer "*kremvax likes*")
+    ;; Only nooga, whom you trust yourself, likes this one: no choice, but
+    ;; the question that `t' asks anywhere.
+    (goto-char (kremvax--line-with 'kremvax-liked-post kremvax-test--amber))
+    (should-not (kremvax-test--choosing ""
+                  (kremvax-test--asking (list nil)
+                    (kremvax-trust-author))))
+    (should (string-prefix-p "Stop trusting nooga (npub1" (car kremvax-test--questions)))))
+
+(ert-deftest kremvax-test-likes-choose-in-a-crowd ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--start-likes "likes-flood")
+    (kremvax-likes)
+    (set-buffer "*kremvax likes*")
+    (let ((asked (kremvax-test--choosing ""
+                   (should-error (kremvax-mute-author) :type 'user-error))))
+      (should (equal (car asked)
+                     (format "Mute which of them (%d of the 2003 who like this)? "
+                             (length (cdr asked))))))))
+
+(ert-deftest kremvax-test-sync-summary-likes ()
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse (kremvax-test--json "sync-likes")))
+                 "Synced: 6 new posts or updates.  1 new reply to you.  3 of your posts have new likes"))
+  (let ((summary (lambda (new likes groups)
+                   (kremvax--sync-summary
+                    (kremvax-test--parse
+                     (format "{\"sent\":[],\"unsent\":[],\"groups\":%s,\"replies\":[],\"mentions\":[],\"likes\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"new\":%d}]}"
+                             groups likes new))))))
+    (should (equal (funcall summary 1 "[\"a\"]" "[\"test.kremvax\"]")
+                   "Synced: 1 new post or update.  1 of your posts has new likes"))
+    ;; A like taken back.
+    (should (equal (funcall summary 1 "[]" "[\"test.kremvax\"]")
+                   "Synced: 1 new post or update"))
+    (should (equal (funcall summary 2 "[\"a\",\"b\"]" "[]")
+                   "Synced: 2 new posts or updates.  2 of your posts have new likes.  You follow no groups, so only replies to you and likes of your posts were fetched"))))
 
 ;;;; A group you don't follow
 
 (ert-deftest kremvax-test-thread-not-followed ()
   (kremvax-test--with-stand-in
     (kremvax-test--start-replies)
-    (kremvax-thread-show kremvax-test--mention-below t)
+    (kremvax-thread-show kremvax-test--mention-below 'replies)
     (with-current-buffer "*kremvax thread*"
       (should (equal (car (last (kremvax-test--lines)))
                      "You don't follow comp.editors, so later posts may be missing: S looks for them"))
@@ -2207,7 +2747,7 @@ ANSWERS is an error."
                      (kremvax-compose-send)
                      (kremvax-test--wait-for-sync))
                    '("Posted \"Restarts in Emacs Lisp?\" in comp.lang.lisp; syncing to send it"
-                     "Synced: 0 new, 2 sent")))
+                     "Synced: nothing new, 2 sent")))
     (should (equal (kremvax-test--input)
                    (concat "Group: comp.lang.lisp\nSubject: Restarts in Emacs Lisp?\n\n"
                            "Does Emacs Lisp have anything like restarts?\n")))
@@ -2344,10 +2884,10 @@ ANSWERS is an error."
                      (kremvax-test--send-mentioning)
                      (kremvax-test--wait-for-sync))
                    '("Posted \"Trying it\" in test.kremvax, mentioning nooga ✓ and Don Knuth; syncing to send it"
-                     "Synced: 0 new, 2 sent.  @nobody and @mara aren't anyone you trust, so they stayed text: paste their npubs to mention them")))
+                     "Synced: nothing new, 2 sent.  @nobody and @mara aren't anyone you trust, so they stayed text: paste their npubs to mention them")))
     ;; The note is said once.
     (should (equal (kremvax-test--messages (kremvax-sync) (kremvax-test--wait-for-sync))
-                   '("Syncing..." "Synced: 0 new, 2 sent")))))
+                   '("Syncing..." "Synced: nothing new, 2 sent")))))
 
 (ert-deftest kremvax-test-post-mentions-no-sync ()
   (kremvax-test--with-stand-in
@@ -2377,8 +2917,8 @@ ANSWERS is an error."
       ;; The sync that sends the post is the second, and replaces what
       ;; the first says, so both say the note.
       (should (= (length messages) 4))
-      (should (string-prefix-p "Synced: 5 new.  @nobody and @mara " (nth 2 messages)))
-      (should (string-prefix-p "Synced: 0 new, 2 sent.  @nobody and @mara " (nth 3 messages))))
+      (should (string-prefix-p "Synced: 5 new posts or updates.  @nobody and @mara " (nth 2 messages)))
+      (should (string-prefix-p "Synced: nothing new, 2 sent.  @nobody and @mara " (nth 3 messages))))
     (should-not kremvax--sync-notes)))
 
 (ert-deftest kremvax-test-reply-mentions ()
@@ -2465,7 +3005,7 @@ ANSWERS is an error."
                        (call-interactively #'kremvax-delete-post)
                        (kremvax-test--wait-for-sync)))
                    '("Deleted your post; syncing to ask your relays to delete it"
-                     "Synced: 5 new")))
+                     "Synced: 5 new posts or updates")))
     (should (equal kremvax-test--questions
                    '("Delete your post \"And that is what makes restarts possible.\"? ")))
     (should (equal (seq-drop (kremvax-test--calls) 2)
@@ -2569,8 +3109,7 @@ ANSWERS is an error."
 (ert-deftest kremvax-test-like-keys ()
   (should (eq (keymap-lookup kremvax-thread-mode-map "l") #'kremvax-like-post))
   (should (eq (keymap-lookup kremvax-thread-mode-map "L") #'kremvax-who-likes))
-  ;; Left for the likes of your posts.
-  (should-not (keymap-lookup kremvax-groups-mode-map "L")))
+  (should (eq (keymap-lookup kremvax-groups-mode-map "L") #'kremvax-likes)))
 
 (ert-deftest kremvax-test-hearts ()
   (kremvax-test--with-stand-in
@@ -2694,7 +3233,7 @@ ANSWERS is an error."
     ;; Point stays when the sync ends too.
     (kremvax-test--reply "show" (kremvax-test--json "show-liked"))
     (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
-                   '("Synced: 0 new, 2 sent")))
+                   '("Synced: nothing new, 2 sent")))
     (should (looking-at-p "-3A"))
     (should (equal (seq-drop (kremvax-test--calls) 2)
                    (list (concat "--json like " kremvax-test--joys-reply)
@@ -3162,7 +3701,7 @@ The scan takes 0.3 seconds."
       (should (equal (kremvax--browse-header)
                      " Groups on your relays · last 30 days · scan waiting for the sync")))
     (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
-                   '("Synced: 5 new" "Scanned your relays: 1782 new posts or profiles")))
+                   '("Synced: 5 new posts or updates" "Scanned your relays: 1782 new posts or profiles")))
     (should (equal (kremvax-test--calls)
                    '("--json version" "--json sync" "--json browse" "--json browse"
                      "--json browse --scan" "--json browse")))))
@@ -3178,7 +3717,7 @@ The scan takes 0.3 seconds."
     (should (equal (kremvax-test--messages (kremvax-browse-scan))
                    '("Kremvax is already scanning your relays")))
     (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
-                   '("Scanned your relays: 1782 new posts or profiles" "Synced: 5 new")))
+                   '("Scanned your relays: 1782 new posts or profiles" "Synced: 5 new posts or updates")))
     (should (equal (seq-filter (lambda (call) (string-match-p "sync\\|scan" call))
                                (kremvax-test--calls))
                    '("--json browse --scan" "--json sync")))))
@@ -3214,7 +3753,7 @@ The scan takes 0.3 seconds."
                      (kremvax-browse-toggle-subscription)
                      (kremvax-test--wait-for-sync))
                    '("Subscribed to alt.folklore.computers; syncing to fetch its posts"
-                     "Synced: 5 new")))
+                     "Synced: 5 new posts or updates")))
     (should (equal (last (kremvax-test--calls) 4)
                    '("--json subscribe alt.folklore.computers" "--json browse"
                      "--json sync" "--json browse")))

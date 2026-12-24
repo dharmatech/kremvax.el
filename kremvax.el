@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha8
+;; Version: 0.1.0-alpha9
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -570,8 +570,10 @@ A mention here is a post that only mentions you."
 
 (defun kremvax--sync-summary (report)
   "What the sync REPORT brought, for the echo area.
-It counts the replies to you rather than naming who wrote them, since
-anyone can write one, under any name."
+It counts the replies to you, and your posts with new likes, rather
+than naming people, since anyone can write or like a post, under any
+name.  The updates it counts are profiles, likes, and requests to
+delete a post or a like."
   (let* ((relays (alist-get 'relays report))
          (new (seq-reduce (lambda (sum relay) (+ sum (or (alist-get 'new relay) 0)))
                           relays 0))
@@ -582,7 +584,11 @@ anyone can write one, under any name."
     (string-join
      (delq nil
            (list
-            (concat (format "Synced: %d new" new)
+            (concat "Synced: "
+                    (pcase new
+                      (0 "nothing new")
+                      (1 "1 new post or update")
+                      (_ (format "%d new posts or updates" new)))
                     (if (> sent 0) (format ", %d sent" sent) "")
                     (if (> unsent 0) (format ", %d not sent" unsent) "")
                     (if (> unreached 0)
@@ -590,11 +596,15 @@ anyone can write one, under any name."
                       "")
                     (if (> (+ unsent unreached) 0) " (M-x kremvax-sync-details)" ""))
             (kremvax--new-for-you report)
+            (pcase (length (alist-get 'likes report))
+              (0 nil)
+              (1 "1 of your posts has new likes")
+              (posts (format "%d of your posts have new likes" posts)))
             ;; A sync asks only about the groups you follow, so that
             ;; "0 new" isn't read as "nothing out there".
             (and (assq 'groups report)
                  (seq-empty-p (alist-get 'groups report))
-                 "You follow no groups, so only replies to you were fetched")))
+                 "You follow no groups, so only replies to you and likes of your posts were fetched")))
      ".  ")))
 
 (defun kremvax--write-sync-details (relays unsent)
@@ -882,6 +892,9 @@ Return nil, and stay, if there is none."
 (defvar-local kremvax--replies nil
   "What `kremvax replies' printed, for the groups buffer or Replies to you.")
 
+(defvar-local kremvax--likes nil
+  "What `kremvax likes' printed, for the groups buffer or Likes.")
+
 (defvar-local kremvax--buffer-home nil
   "The home this groups buffer was drawn from, as `kremvax--home-name' says.")
 
@@ -895,6 +908,7 @@ Return nil, and stay, if there is none."
   "U" #'kremvax-subscribe
   "j" #'kremvax-threads
   "R" #'kremvax-replies
+  "L" #'kremvax-likes
   "B" #'kremvax-browse
   "T" #'kremvax-people
   "a" #'kremvax-post
@@ -907,6 +921,10 @@ Each line is a group, with the number of posts you haven't read.
 The first line is Replies to you, in any group, followed or not:
 \\<kremvax-groups-mode-map>\\[kremvax-replies] opens it from any line.  A reply in a group you follow
 counts in both places, and reading it in either clears both.
+
+The second line is Likes, your posts that people like, in any group.
+Its number is how many of them have new likes, and \\[kremvax-likes] opens it from
+any line.  \\[kremvax-groups-next-unread] passes it by, since there is nothing to read.
 
 \\[kremvax-post] starts a new thread in the group on this line.
 \\[kremvax-browse] browses every group seen on your relays, to find more.
@@ -982,6 +1000,23 @@ and those that the reading mode hides."
                  (or (alist-get 'hidden_replies kremvax--replies) 0))
                 'kremvax-replies t)))
 
+(defun kremvax--likes-line (width)
+  "The line for Likes, below Replies to you, padded to WIDTH.
+It counts the posts with new likes, quietly since there is nothing to
+read, and all your posts that people like."
+  (let ((posts (alist-get 'posts kremvax--likes)))
+    (propertize
+     (concat (propertize (format "%7s  "
+                                 (pcase (seq-count (lambda (post)
+                                                     (> (or (alist-get 'new post) 0) 0))
+                                                   posts)
+                                   (0 "")
+                                   (new new)))
+                         'face 'kremvax-hidden)
+             (string-pad "Likes" width)
+             (format "  %11s\n" (kremvax--count (length posts) "post")))
+     'kremvax-likes t)))
+
 (defun kremvax--groups-draw ()
   "Redraw the groups buffer from the local store."
   (let* ((data (kremvax--run "groups"))
@@ -992,16 +1027,19 @@ and those that the reading mode hides."
                             groups 14)))
     (setq kremvax--groups data)
     (setq kremvax--replies (kremvax--run "replies"))
+    ;; Without --peek, that would settle the likes.
+    (setq kremvax--likes (kremvax--run "likes" "--peek"))
     (setq kremvax--buffer-home (kremvax--home-name))
     (kremvax--redraw
-     '(kremvax-group kremvax-replies)
+     '(kremvax-group kremvax-replies kremvax-likes)
      (lambda ()
-       (insert (kremvax--replies-line width) "\n")
+       (insert (kremvax--replies-line width) (kremvax--likes-line width) "\n")
        (if (seq-empty-p groups)
            (progn
              (insert (substitute-command-keys
                       (concat "You follow no groups yet.  \\<kremvax-groups-mode-map>\\[kremvax-subscribe] subscribes to one, such as nostr.apps.kremvax,\n"
-                              "and \\[kremvax-browse] browses the groups on your relays.  Replies to you arrive either way.\n")))
+                              "and \\[kremvax-browse] browses the groups on your relays.  Replies to you and likes of\n"
+                              "your posts arrive either way.\n")))
              (when kremvax--new-key-file
                (insert (kremvax--key-file-note kremvax--new-key-file))))
          (seq-doseq (group groups)
@@ -1444,12 +1482,13 @@ Interactively, read its name, completing from the groups seen so far."
       (pop-to-buffer-same-window buffer))))
 
 (defun kremvax-groups-open ()
-  "Show the threads in the group on this line, or Replies to you."
+  "Show the threads in the group on this line, or Replies to you, or Likes."
   (interactive nil kremvax-groups-mode)
-  (if (get-text-property (line-beginning-position) 'kremvax-replies)
-      (kremvax-replies)
-    (kremvax-threads (or (kremvax--group-at-point)
-                         (user-error "No group on this line")))))
+  (let ((line (line-beginning-position)))
+    (cond ((get-text-property line 'kremvax-replies) (kremvax-replies))
+          ((get-text-property line 'kremvax-likes) (kremvax-likes))
+          (t (kremvax-threads (or (kremvax--group-at-point)
+                                  (user-error "No group on this line")))))))
 
 (defun kremvax-threads-open ()
   "Open the thread on this line, or open or close a folded part."
@@ -1547,6 +1586,9 @@ first group.")
 (defvar-local kremvax--reply nil
   "The id of the reply this thread was opened at, from Replies to you.
 It is nil for a thread opened from anywhere else.")
+
+(defvar-local kremvax--liked nil
+  "Whether this thread was opened from Likes.")
 
 (defvar-local kremvax--followed nil
   "Whether you follow the group of this thread.")
@@ -1948,11 +1990,12 @@ A few lines above it stay in view."
                  (pos-visible-in-window-p (max (point) (- end 2))))
       (recenter (min 5 (/ (window-body-height) 4))))))
 
-(defun kremvax-thread-show (id &optional reply)
+(defun kremvax-thread-show (id &optional from)
   "Show the thread that the post ID is in, and mark it read.
-Point goes to the first new post.  With REPLY, from a program, ID is a
-reply to you, from Replies to you: point goes to it, and at the end
-\\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to the next one."
+Point goes to the first new post.  FROM, from a program, is the list
+that the post was chosen in, and then point goes to the post.  If it
+is `replies', Replies to you, \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] at the end goes on to the next reply,
+and if it is `likes', to what you haven't read."
   (interactive (list (string-trim (read-string "Post id: "))))
   (kremvax--with-errors
     (kremvax--check-version)
@@ -1971,15 +2014,16 @@ reply to you, from Replies to you: point goes to it, and at the end
           (let ((inhibit-read-only t))
             (erase-buffer)))
         (setq kremvax--next-group nil
-              kremvax--reply (and reply id))
+              kremvax--reply (and (eq from 'replies) id)
+              kremvax--liked (eq from 'likes))
         (kremvax--thread-take data)
-        (setq place (and reply (kremvax--line-with 'kremvax-post-start id)))
+        (setq place (and from (kremvax--line-with 'kremvax-post-start id)))
         (goto-char (or place (point-min)))
         (unless place
           (kremvax--next-line-where 'kremvax-new-start 1)))
       (kremvax--point-at (kremvax--threads-buffer (alist-get 'group data))
                          'kremvax-thread (alist-get 'id data))
-      (when reply
+      (when (eq from 'replies)
         (kremvax--point-at (get-buffer "*kremvax replies*") 'kremvax-reply id))
       (pop-to-buffer-same-window buffer)
       (when place
@@ -2114,7 +2158,8 @@ out."
 
 (defun kremvax--unread-groups (here)
   "The groups with unread posts, and HERE, in the order of the groups buffer.
-Replies to you, as the symbol `replies', comes first."
+Replies to you, as the symbol `replies', comes first.  Likes, as the
+symbol `likes', is never one of them, since it has nothing to read."
   (append
    (and (or (eq here 'replies)
             (kremvax--next-unread-reply (kremvax--run "replies") nil kremvax--thread-id))
@@ -2129,9 +2174,9 @@ Replies to you, as the symbol `replies', comes first."
   "Open the thread list of GROUP, then its first thread with unread posts.
 If GROUP is `replies', open Replies to you, then the first unread one.
 The list being left is closed, as Gnus does."
-  (let ((old (if kremvax--reply
-                 (get-buffer "*kremvax replies*")
-               (kremvax--threads-buffer (alist-get 'group kremvax--show)))))
+  (let ((old (cond (kremvax--reply (get-buffer "*kremvax replies*"))
+                   (kremvax--liked (get-buffer "*kremvax likes*"))
+                   (t (kremvax--threads-buffer (alist-get 'group kremvax--show))))))
     (when old
       (kill-buffer old)))
   (if (eq group 'replies)
@@ -2147,21 +2192,21 @@ The list being left is closed, as Gnus does."
   (kremvax-replies)
   (let ((id (kremvax--next-unread-reply kremvax--replies nil nil)))
     (if id
-        (kremvax-thread-show id t)
+        (kremvax-thread-show id 'replies)
       (message "No unread replies to you"))))
 
 (defun kremvax-thread-next-unread-thread ()
   "Open the next thread with unread posts in this group.
 In a thread opened from Replies to you, open the next unread reply
-there.  When there is none, say which group comes next; called again,
-open that group's first thread with unread posts.  Replies to you
-counts as the first group."
+there.  When there is none, or the thread was opened from Likes, say
+which group comes next; called again, open that group's first thread
+with unread posts.  Replies to you counts as the first group."
   (interactive nil kremvax-thread-mode)
   (kremvax--with-errors
     (let* ((group (alist-get 'group kremvax--show))
-           (here (if kremvax--reply 'replies group))
+           (here (cond (kremvax--reply 'replies) (kremvax--liked 'likes) (t group)))
            (next (cond
-                  (kremvax--next-group nil)
+                  ((or kremvax--next-group kremvax--liked) nil)
                   (kremvax--reply
                    (kremvax--next-unread-reply (kremvax--run "replies")
                                                kremvax--reply kremvax--thread-id))
@@ -2170,24 +2215,26 @@ counts as the first group."
       (cond
        (kremvax--next-group
         (kremvax--open-first-unread kremvax--next-group))
-       (next (kremvax-thread-show next (and kremvax--reply t)))
+       (next (kremvax-thread-show next (and kremvax--reply 'replies)))
        (t
         (let ((place (kremvax--after here (kremvax--unread-groups here))))
           (if (or (not place) (equal place here))
               (message "No more unread posts")
             (setq kremvax--next-group place)
             (message (substitute-command-keys
-                      "No more unread %s; \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to %s")
-                     (if kremvax--reply
-                         "replies to you"
-                       (concat "threads in " (kremvax--clean-line group)))
+                      "%s; \\<kremvax-thread-mode-map>\\[kremvax-thread-scroll] goes on to %s")
+                     (pcase here
+                       ('replies "No more unread replies to you")
+                       ('likes "End of the thread")
+                       (_ (concat "No more unread threads in " (kremvax--clean-line group))))
                      (if (eq place 'replies)
                          "the replies to you"
                        (kremvax--clean-line place))))))))))
 
 (defun kremvax-thread-scroll ()
   "Scroll on through the thread, then on to the next thread with unread posts.
-From Replies to you, that is the next unread reply."
+From Replies to you, that is the next unread reply, and from Likes,
+Replies to you or the first group with unread posts."
   (interactive nil kremvax-thread-mode)
   (if (< (window-end nil t) (point-max))
       (scroll-up-command)
@@ -2371,7 +2418,7 @@ and the posts that mention you."
 (defun kremvax-replies-open ()
   "Open the reply on this line in its thread, and mark the thread read."
   (interactive nil kremvax-replies-mode)
-  (kremvax-thread-show (kremvax--reply-at-point) t))
+  (kremvax-thread-show (kremvax--reply-at-point) 'replies))
 
 (defun kremvax-replies-next-unread ()
   "Go to the next reply you haven't read."
@@ -2402,6 +2449,378 @@ and the posts that mention you."
   (interactive nil kremvax-replies-mode)
   (quit-window t))
 
+;;;; Likes of your posts
+
+(defvar-local kremvax--likes-new nil
+  "Whose likes were new since Likes was opened, as an alist.
+It goes from the id of each post to a list of public keys.  Kremvax
+no longer calls these likes new, since opening Likes settled them.")
+
+(defvar-local kremvax--likes-settled nil
+  "Whether Kremvax was told that you have seen the likes drawn here.")
+
+(defconst kremvax--likers-width 32
+  "The width of the column in Likes that says who likes a post.")
+
+(defconst kremvax--liked-post-width 36
+  "The width of the column in Likes that says which post it is.")
+
+(defvar-keymap kremvax-likes-mode-map
+  :doc "Keys in Kremvax's Likes."
+  "RET" #'kremvax-likes-open
+  "SPC" #'kremvax-likes-open
+  "n" #'kremvax-likes-next-new
+  "p" #'kremvax-likes-previous-new
+  "N" #'kremvax-likes-next
+  "P" #'kremvax-likes-previous
+  "L" #'kremvax-who-likes
+  "t" #'kremvax-trust-author
+  "x" #'kremvax-distrust-author
+  "m" #'kremvax-mute-author
+  "M" #'kremvax-mute-thread
+  "/" #'kremvax-reading-mode
+  "g" #'kremvax-sync
+  "q" #'kremvax-likes-quit)
+
+(define-derived-mode kremvax-likes-mode special-mode "Kremvax Likes"
+  "Major mode for Likes, your posts that people like, in any group.
+Each line is a post of yours: who likes it, the subject if it started
+a thread or else its first words, its group, and how long ago the
+latest like was.  The post with the latest like comes first.
+
+A dot marks the posts with new likes, and those people are named
+first.  Opening this list tells Kremvax that you have seen them all,
+and the dots stay until you open it again.  Likes that a sync brings
+while it is open get a dot too, and count as seen once you leave with
+\\<kremvax-likes-mode-map>\\[kremvax-likes-quit].
+
+RET opens the post on this line in its thread, and marks the thread
+read.  \\[kremvax-who-likes] says who likes the post.
+
+\\[kremvax-trust-author] trusts a person who likes the post on this line, \\[kremvax-distrust-author] marks them as
+someone you don't trust, and \\[kremvax-mute-author] mutes them.  If there are several, it
+asks which one, and in a crowd it offers only the first ones.  \\[kremvax-mute-thread]
+mutes the thread that the post is in, and its posts leave the list.
+People unmutes both.  The likes that your mutes and the reading mode
+leave out are counted below the list.
+
+\\{kremvax-likes-mode-map}"
+  :interactive nil
+  (setq-local kremvax--refresh #'kremvax--likes-draw)
+  (setq-local revert-buffer-function (lambda (&rest _) (kremvax--likes-draw)))
+  (setq-local mode-line-process '(:eval (kremvax--mode-line)))
+  (setq-local header-line-format '(:eval (kremvax--likes-header)))
+  (setq truncate-lines t))
+
+(defun kremvax--likes-header ()
+  "The header line of Likes."
+  (let ((mode (alist-get 'mode kremvax--likes)))
+    (string-replace
+     "%" "%%"
+     (concat " "
+             (string-join
+              (delq nil
+                    (list "Likes of your posts"
+                          (and mode (concat "People you don't know: "
+                                            (kremvax--mode-words mode)))
+                          (if (kremvax--syncing-p) "syncing..." kremvax--sync-status)))
+              " · ")))))
+
+(defun kremvax--listed-likers (post)
+  "The people Kremvax names as liking POST, those whose likes are new first.
+Return a cons of two lists: the people whose likes are new, since
+Likes was opened too, and the others.  Kremvax names at most ten of
+each."
+  (let* ((new (append (alist-get 'new_people post) nil))
+         (keys (append (mapcar (lambda (person) (alist-get 'pubkey person)) new)
+                       (alist-get (alist-get 'id post) kremvax--likes-new nil nil #'equal)))
+         (key-of (lambda (person) (alist-get 'pubkey person)))
+         (listed (append (alist-get 'people (alist-get 'likes post)) nil))
+         (new-p (lambda (person) (member (funcall key-of person) keys))))
+    (cons (seq-uniq (append new (seq-filter new-p listed))
+                    (lambda (one other)
+                      (equal (funcall key-of one) (funcall key-of other))))
+          (seq-remove new-p listed))))
+
+(defun kremvax--newly-liked-p (post)
+  "Whether POST has likes that are new, or were when Likes was opened.
+Not if those people have taken them back since, or don't count now."
+  (or (> (or (alist-get 'new post) 0) 0)
+      (and (assoc (alist-get 'id post) kremvax--likes-new)
+           (or (car (kremvax--listed-likers post))
+               ;; Kremvax doesn't name everyone who likes it.
+               (let ((likes (alist-get 'likes post)))
+                 (> (or (alist-get 'count likes) 0)
+                    (length (alist-get 'people likes))))))))
+
+(defun kremvax--named-p (person)
+  "Whether PERSON has a name of their own, and not only a key."
+  (not (equal (kremvax--person-name person)
+              (kremvax--short-npub (or (alist-get 'npub person) "")))))
+
+(defun kremvax--name-in-list (person width)
+  "PERSON's name, cut to fit WIDTH columns, and ✓, ✗ or ! after it.
+Unlike `kremvax--person-marks', it leaves out whom you trust them
+through."
+  (let ((marks (concat (cond ((alist-get 'distrusted person)
+                              (propertize " ✗" 'face 'kremvax-distrusted))
+                             ((alist-get 'trusted person)
+                              (propertize " ✓" 'face 'kremvax-trusted)))
+                       (and (alist-get 'shares_trusted_name person)
+                            (propertize " !" 'face 'kremvax-namesake)))))
+    (concat (truncate-string-to-width (kremvax--person-name person)
+                                      (max 6 (- width (string-width marks)))
+                                      nil nil "…")
+            marks)))
+
+(defun kremvax--likers-cell (post)
+  "Who likes POST, in a few words that fit the column of Likes.
+Two people are named only if they are all there is, and both names
+fit.  Someone with no name is only counted."
+  (let* ((count (or (alist-get 'count (alist-get 'likes post)) 0))
+         (listed (kremvax--listed-likers post))
+         (named (seq-filter #'kremvax--named-p (append (car listed) (cdr listed))))
+         (width kremvax--likers-width)
+         (both (and (= count 2)
+                    (cdr named)
+                    (concat (kremvax--name-in-list (car named) width) " and "
+                            (kremvax--name-in-list (cadr named) width))))
+         (others (pcase count
+                   (1 "")
+                   (2 " and 1 other")
+                   (_ (format " and %d others" (1- count))))))
+    (cond ((and both (<= (string-width both) width)) both)
+          (named (concat (kremvax--name-in-list (car named) (- width (string-width others)))
+                         others))
+          ((= count 1) "Someone")
+          (t (format "%d people" count)))))
+
+(defun kremvax--liked-post-title (post)
+  "The words for POST in Likes, on one line, to tell it from your others.
+That is the subject of a thread you started, or the first words of a
+reply."
+  (let ((excerpt (kremvax--clean-line (alist-get 'excerpt post))))
+    (if (or (equal (alist-get 'id post) (alist-get 'thread post))
+            (string-empty-p (or excerpt "")))
+        (or (kremvax--clean-line (alist-get 'subject post)) "")
+      excerpt)))
+
+(defun kremvax--liked-post-line (post group-width now)
+  "The line for POST in Likes.
+GROUP-WIDTH is the width of the group column, and the age of its
+latest like is counted back from NOW."
+  (let* ((new (kremvax--newly-liked-p post))
+         (who (truncate-string-to-width (kremvax--likers-cell post)
+                                        kremvax--likers-width nil ?\s "…")))
+    (when new
+      (add-face-text-property 0 (length who) 'kremvax-unread t who))
+    (propertize
+     (concat " "
+             (if new
+                 (propertize "●" 'face 'kremvax-unread 'help-echo "new likes")
+               " ")
+             " "
+             (propertize who 'help-echo (kremvax--your-likes-text post))
+             "  "
+             (truncate-string-to-width (kremvax--liked-post-title post)
+                                       kremvax--liked-post-width nil ?\s "…")
+             "  "
+             (truncate-string-to-width (kremvax--clean-line (alist-get 'group post))
+                                       group-width nil ?\s "…")
+             (format "  %-4s" (kremvax--age (alist-get 'liked_at post) now))
+             "\n")
+     'kremvax-liked-post (alist-get 'id post)
+     'kremvax-newly-liked new)))
+
+(defun kremvax--your-likes-text (post)
+  "Who likes POST, a post of yours from `kremvax likes', in words."
+  (kremvax--likes-text (cons '(mine . t) post)))
+
+(defun kremvax--likes-left-out-lines ()
+  "Lines that count the likes your mutes and the reading mode leave out."
+  (let ((hidden (or (alist-get 'hidden_likes kremvax--likes) 0))
+        (muted (or (alist-get 'muted_likes kremvax--likes) 0)))
+    (propertize
+     (concat
+      (if (> hidden 0)
+          (concat (format " ── %s from people you don't know not counted: "
+                          (kremvax--count hidden "like"))
+                  (substitute-command-keys
+                   "\\<kremvax-likes-mode-map>\\[kremvax-reading-mode] changes that\n"))
+        "")
+      (if (> muted 0)
+          (format " ── %s from people or in threads you muted not counted\n"
+                  (kremvax--count muted "like"))
+        ""))
+     'face 'kremvax-hidden)))
+
+(defun kremvax--likes-take (opening)
+  "Read your posts that people like, and remember whose likes are new.
+When OPENING the list, that tells Kremvax that you have seen them.
+Otherwise nothing is settled: the list may be out of sight."
+  (setq kremvax--likes (if opening
+                           (kremvax--run "likes")
+                         (kremvax--run "likes" "--peek")))
+  (setq kremvax--likes-settled opening)
+  (when opening
+    (setq kremvax--likes-new nil))
+  (seq-doseq (post (alist-get 'posts kremvax--likes))
+    (when (> (or (alist-get 'new post) 0) 0)
+      (let ((keys (alist-get (alist-get 'id post) kremvax--likes-new nil nil #'equal)))
+        (setf (alist-get (alist-get 'id post) kremvax--likes-new nil nil #'equal)
+              (seq-union keys (mapcar (lambda (person) (alist-get 'pubkey person))
+                                      (alist-get 'new_people post))))))))
+
+(defun kremvax--likes-draw (&optional opening)
+  "Redraw Likes from the local store.
+OPENING it counts as seeing every like."
+  (kremvax--likes-take opening)
+  (let* ((posts (alist-get 'posts kremvax--likes))
+         (width (min kremvax--reply-group-width
+                     (seq-reduce (lambda (width post)
+                                   (max width (string-width (kremvax--clean-line
+                                                             (alist-get 'group post)))))
+                                 posts 5)))
+         (left-out (kremvax--likes-left-out-lines))
+         (now (float-time)))
+    (kremvax--redraw
+     'kremvax-liked-post
+     (lambda ()
+       (cond
+        ((not (seq-empty-p posts))
+         (insert (propertize
+                  (concat "   "
+                          (string-pad "Liked by" kremvax--likers-width) "  "
+                          (string-pad "Your post" kremvax--liked-post-width) "  "
+                          (string-pad "Group" width) "  Age\n")
+                  'face 'kremvax-hidden))
+         (seq-doseq (post posts)
+           (insert (kremvax--liked-post-line post width now))))
+        ((string-empty-p left-out)
+         (insert "\nNo likes yet.  When someone likes one of your posts, it shows here after a\n"
+                 "sync, whatever groups you follow.\n")))
+       (insert left-out)))))
+
+;;;###autoload
+(defun kremvax-likes ()
+  "Show your posts that people like, the latest like first.
+They are in any group, whether you follow it or not.  Those with new
+likes are marked, and opening the list counts as seeing them all."
+  (interactive)
+  (kremvax--with-errors
+    (kremvax--check-version)
+    (let* ((old (get-buffer "*kremvax likes*"))
+           (buffer (get-buffer-create "*kremvax likes*")))
+      (condition-case err
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'kremvax-likes-mode)
+              (kremvax-likes-mode))
+            (kremvax--likes-draw t)
+            (goto-char (point-min))
+            (or (kremvax--next-line-where 'kremvax-newly-liked 1)
+                (kremvax--next-line-where 'kremvax-liked-post 1)))
+        (error
+         (unless old
+           (kill-buffer buffer))
+         (signal (car err) (cdr err))))
+      (pop-to-buffer-same-window buffer)
+      ;; The number in the groups buffer goes.
+      (when kremvax--likes-new
+        (kremvax--refresh-all buffer)))))
+
+(defun kremvax--liked-post-at-point ()
+  "The post on this line of Likes, or an error."
+  (let ((id (get-text-property (line-beginning-position) 'kremvax-liked-post)))
+    (or (and id
+             (seq-find (lambda (post) (equal (alist-get 'id post) id))
+                       (alist-get 'posts kremvax--likes)))
+        (user-error "No post on this line"))))
+
+(defun kremvax--choose-liker (post action)
+  "The person who likes POST, or if there are several, the one you choose.
+ACTION is what the key does to them, such as \"Mute\", for the question."
+  (let* ((listed (kremvax--listed-likers post))
+         (people (append (car listed) (cdr listed)))
+         (count (or (alist-get 'count (alist-get 'likes post)) 0)))
+    (if (and (= count 1) people)
+        (car people)
+      (let* ((choices (mapcar (lambda (person)
+                                (cons (concat (kremvax--name-in-list person 40)
+                                              (and (kremvax--named-p person)
+                                                   (format " (%s)" (kremvax--short-npub
+                                                                    (alist-get 'npub person)))))
+                                      person))
+                              people))
+             (completion-ignore-case t)
+             (choice (completing-read
+                      (format "%s which of them%s? " action
+                              (if (> count (length people))
+                                  (format " (%d of the %d who like this)"
+                                          (length people) count)
+                                ""))
+                      ;; In Kremvax's order, the people you trust first.
+                      (lambda (string predicate how)
+                        (if (eq how 'metadata)
+                            '(metadata (display-sort-function . identity)
+                                       (cycle-sort-function . identity))
+                          (complete-with-action how choices string predicate)))
+                      nil t)))
+        (or (cdr (assoc choice choices))
+            (user-error "No one chosen"))))))
+
+(defun kremvax-likes-open ()
+  "Open the post on this line in its thread, and mark the thread read."
+  (interactive nil kremvax-likes-mode)
+  (kremvax-thread-show (alist-get 'id (kremvax--liked-post-at-point)) 'likes))
+
+(defun kremvax-likes-next-new ()
+  "Go to the next post with new likes."
+  (interactive nil kremvax-likes-mode)
+  (unless (kremvax--next-line-where 'kremvax-newly-liked 1)
+    (message "No more posts with new likes")))
+
+(defun kremvax-likes-previous-new ()
+  "Go to the previous post with new likes."
+  (interactive nil kremvax-likes-mode)
+  (unless (kremvax--next-line-where 'kremvax-newly-liked -1)
+    (message "No earlier posts with new likes")))
+
+(defun kremvax-likes-next ()
+  "Go to the next post."
+  (interactive nil kremvax-likes-mode)
+  (unless (kremvax--next-line-where 'kremvax-liked-post 1)
+    (message "No more posts")))
+
+(defun kremvax-likes-previous ()
+  "Go to the previous post."
+  (interactive nil kremvax-likes-mode)
+  (unless (kremvax--next-line-where 'kremvax-liked-post -1)
+    (message "No earlier posts")))
+
+(defun kremvax--likes-settle ()
+  "Tell Kremvax that you have seen the likes drawn here.
+Kremvax can only settle all of them, so if there are others by now,
+such as those the graphical client fetched, leave them new."
+  (unless kremvax--likes-settled
+    (when (equal (kremvax--run "likes" "--peek") kremvax--likes)
+      (kremvax--run "likes")
+      (setq kremvax--likes-settled t))))
+
+(defun kremvax-likes-quit ()
+  "Close Likes and go back to where you opened it.
+The likes that came while it was open count as seen."
+  (interactive nil kremvax-likes-mode)
+  (let ((new (seq-some (lambda (post) (> (or (alist-get 'new post) 0) 0))
+                       (and (not kremvax--likes-settled)
+                            (alist-get 'posts kremvax--likes)))))
+    (condition-case err
+        (kremvax--likes-settle)
+      (error (message "%s" (kremvax--describe-error err))))
+    (quit-window t)
+    ;; The number in the groups buffer goes.
+    (when new
+      (kremvax--refresh-all))))
+
 ;;;; Trust and mute
 
 (defun kremvax--trusted-directly-p (person)
@@ -2429,18 +2848,21 @@ and the posts that mention you."
                    (alist-get 'authors (kremvax--run "muted")))
          t)))
 
-(defun kremvax--target (&optional thread)
+(defun kremvax--target (&optional thread action)
   "What the keys for trust and mutes act on here, as a plist.
 In a thread it is the post at point; in a thread list, the first post
 of the thread on this line; in Replies to you, the reply on this line;
-in People, the person or the thread on this line.  The plist holds
-:person, what names the author to `kremvax': the post's id, which it
-takes as naming its author, or in People their npub; :author, the
-author, as `kremvax --json' prints a person; :author-muted, whether
-you muted them, or `ask' when only `kremvax muted' can say; :thread,
-the id of the thread; :subject, its subject; and :thread-muted,
-whether you muted the thread itself.  With THREAD, only the thread is
-needed, so in a thread, point need not be on a post."
+in Likes, a person who likes the post on this line, or the thread it
+is in; in People, the person or the thread on this line.  The plist
+holds :person, what names the author to `kremvax': the post's id,
+which it takes as naming its author, or in Likes and People their
+npub; :author, the author, as `kremvax --json' prints a person;
+:author-muted, whether you muted them, or `ask' when only `kremvax
+muted' can say; :thread, the id of the thread; :subject, its subject;
+and :thread-muted, whether you muted the thread itself.  With THREAD,
+only the thread is needed, so in a thread, point need not be on a
+post.  In Likes, if several people like the post, ask which one;
+ACTION says for what, such as \"Mute\"."
   (cond
    ((derived-mode-p 'kremvax-thread-mode)
     (let ((post (or (kremvax--post-at-point)
@@ -2475,9 +2897,17 @@ needed, so in a thread, point need not be on a post."
             :author (alist-get 'author reply)
             :thread (alist-get 'thread reply)
             :subject (alist-get 'subject reply))))
+   ((derived-mode-p 'kremvax-likes-mode)
+    (let* ((post (kremvax--liked-post-at-point))
+           (person (and (not thread) (kremvax--choose-liker post action))))
+      ;; Someone you muted isn't named here, and muted threads aren't listed.
+      (list :person (alist-get 'npub person)
+            :author person
+            :thread (alist-get 'thread post)
+            :subject (alist-get 'subject post))))
    ((derived-mode-p 'kremvax-people-mode)
     (kremvax--people-target thread))
-   (t (user-error "Not in a Kremvax thread, thread list, Replies to you or People"))))
+   (t (user-error "Not in a Kremvax thread, thread list, Replies to you, Likes or People"))))
 
 (defun kremvax--choose-person (err)
   "Ask which of the people in the `several_people' error ERR you mean.
@@ -2603,14 +3033,15 @@ alone, and may hold :known, what People knew before, from
 (defun kremvax-trust-author ()
   "Trust the author of the post at point, or stop trusting them.
 In a thread list, that is the person who started the thread on this
-line, and in People, the person on this line.  Someone you trust only
-through others becomes someone you trust yourself.  If you already
-trust them yourself, ask, then stop.  Your trust list is public: the
-change goes to your relays at the next sync.  If you also trust
-someone else by the same name, say so, since anyone can copy a name."
+line, in Likes, a person who likes the post on this line, and
+in People, the person on this line.  Someone you trust only through
+others becomes someone you trust yourself.  If you already trust them
+yourself, ask, then stop.  Your trust list is public: the change goes
+to your relays at the next sync.  If you also trust someone else by
+the same name, say so, since anyone can copy a name."
   (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
-               kremvax-people-mode)
-  (let ((target (kremvax--target)))
+               kremvax-likes-mode kremvax-people-mode)
+  (let ((target (kremvax--target nil "Trust")))
     (if (not (kremvax--trusted-directly-p (plist-get target :author)))
         (kremvax--trust target)
       (when (y-or-n-p (format "Stop trusting %s? "
@@ -2620,14 +3051,15 @@ someone else by the same name, say so, since anyone can copy a name."
 (defun kremvax-distrust-author ()
   "Mark the author of the post at point as someone you don't trust, or undo it.
 In a thread list, that is the person who started the thread on this
-line, and in People, the person on this line.  Nobody's trust counts
-for someone you don't trust, and neither does their own trust list.
-This is kept on this machine, but if you trusted them yourself, it
-asks first, and takes them off your trust list, which changes on your
+line, in Likes, a person who likes the post on this line, and
+in People, the person on this line.  Nobody's trust counts for
+someone you don't trust, and neither does their own trust list.  This
+is kept on this machine, but if you trusted them yourself, it asks
+first, and takes them off your trust list, which changes on your
 relays at the next sync."
   (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
-               kremvax-people-mode)
-  (let* ((target (kremvax--target))
+               kremvax-likes-mode kremvax-people-mode)
+  (let* ((target (kremvax--target nil "Don't trust"))
          (author (plist-get target :author))
          (direct (kremvax--trusted-directly-p author)))
     (cond
@@ -2682,12 +3114,13 @@ should be folded now that PERSON is muted again."
 (defun kremvax-mute-author ()
   "Mute the author of the post at point, or unmute them.
 In a thread list, that is the person who started the thread on this
-line, and in People, the person on this line.  A muted person's posts
-are hidden here.  Mutes are kept on this machine: nothing is
-published."
+line, in Likes, a person who likes the post on this line, and
+in People, the person on this line.  A muted person's posts are hidden
+here, and their likes don't count.  Mutes are kept on this machine:
+nothing is published."
   (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
-               kremvax-people-mode)
-  (let* ((target (kremvax--target))
+               kremvax-likes-mode kremvax-people-mode)
+  (let* ((target (kremvax--target nil "Mute"))
          (author (plist-get target :author))
          (muted (if (eq (plist-get target :author-muted) 'ask)
                     (kremvax--with-errors (kremvax--muted-author-p author))
@@ -2712,7 +3145,7 @@ In People, that is the thread on this line.  A muted thread is folded
 away at the end of its group's thread list.  Mutes are kept on this
 machine: nothing is published."
   (interactive nil kremvax-threads-mode kremvax-thread-mode kremvax-replies-mode
-               kremvax-people-mode)
+               kremvax-likes-mode kremvax-people-mode)
   (let* ((target (kremvax--target t))
          (muted (plist-get target :thread-muted))
          (result (kremvax--change (if muted "unmute" "mute") "thread"
@@ -3043,10 +3476,13 @@ Copies may survive on relays that don't honor the request."
 
 (defun kremvax-who-likes ()
   "Say who likes the post at point: you, the people you trust, then the rest.
+In Likes, that is your post on this line.
 Say too how many likes don't count, because you muted the person or
 the reading mode hides their posts."
-  (interactive nil kremvax-thread-mode)
-  (message "%s" (kremvax--likes-text (kremvax--post-shown-at-point))))
+  (interactive nil kremvax-thread-mode kremvax-likes-mode)
+  (message "%s" (if (derived-mode-p 'kremvax-likes-mode)
+                    (kremvax--your-likes-text (kremvax--liked-post-at-point))
+                  (kremvax--likes-text (kremvax--post-shown-at-point)))))
 
 (defun kremvax-like-post ()
   "Like the post at point, or take your like back.
