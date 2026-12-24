@@ -2287,6 +2287,8 @@ trusted, trusted through others, and not trusted."
 
 (ert-deftest kremvax-test-people-keys ()
   (should (eq (keymap-lookup kremvax-groups-mode-map "T") #'kremvax-people))
+  ;; The mode's map gets its parent, which has q, when the mode first runs.
+  (with-temp-buffer (kremvax-people-mode))
   (dolist (binding '(("t" . kremvax-trust-author) ("x" . kremvax-distrust-author)
                      ("m" . kremvax-mute-author) ("M" . kremvax-mute-thread)
                      ("T" . kremvax-trust) ("+" . kremvax-trust-deeper)

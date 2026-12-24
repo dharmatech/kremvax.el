@@ -415,7 +415,7 @@ was found, since another may come first on your PATH."
   (let* ((name (string-trim (read-string "Your name, as others will see it: ")))
          (relay (pcase (car (read-multiple-choice
                              "Relays: the public ones, where anyone can read what you post, or another"
-                             '((?p "public" "nos.lol and relay.primal.net: anyone can read what you post there")
+                             '((?p "public" "relay.primal.net and relay.ditto.pub: anyone can read what you post there")
                                (?o "other" "A relay you name, such as ws://127.0.0.1:7777"))))
                   (?o (let ((url (string-trim (read-string "Relay (such as ws://127.0.0.1:7777): "))))
                         (if (string-empty-p url) (user-error "No relay given") url)))))
