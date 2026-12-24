@@ -4385,13 +4385,19 @@ Batch Emacs is never idle."
                           ;; It goes on by itself.
                           (while (and (< (kremvax-test--syncs) 3) (< (float-time) deadline))
                             (accept-process-output nil 0.02))
+                          ;; Turned off, the timer set by then does nothing.
                           (setq kremvax-sync-interval nil)
-                          (kremvax-test--wait-for-sync)))
+                          (kremvax-test--wait-for-sync)
+                          (let ((syncs (kremvax-test--syncs)))
+                            (while (and kremvax--sync-timer (< (float-time) deadline))
+                              (accept-process-output nil 0.02))
+                            (should-not kremvax--sync-timer)
+                            (should-not (kremvax--syncing-p))
+                            (should (= syncs (kremvax-test--syncs))))))
                       2)
                      ;; Not a word about the posts, or the sync itself.
                      '("Kremvax: 1 new reply to you.  3 of your posts have new likes"
                        "Kremvax: 1 new reply to you.  3 of your posts have new likes"))))
-    (should-not kremvax--sync-timer)
     (should (string-prefix-p "synced " kremvax--sync-status))
     ;; The buffers were redrawn.
     (should (member "--json groups" (cdr (member "--json sync" (kremvax-test--calls)))))))
