@@ -99,6 +99,7 @@ has all you wrote."
           (kremvax--sync-status nil)
           (kremvax--sync-notes nil)
           (kremvax-sync-interval nil)
+          (kremvax-thread-view 'posts)
           (kremvax--sync-quiet nil)
           (kremvax--sync-timer nil)
           (kremvax--pause-timer nil)
@@ -127,6 +128,7 @@ has all you wrote."
        (dolist (name (cons "*kremvax sync*" (seq-filter (lambda (name) (string-prefix-p "*kremvax" name)) (mapcar #'buffer-name (buffer-list)))))
          (when (get-buffer name)
            (kill-buffer name)))
+       (delete-other-windows)
        (delete-directory kremvax-test--dir t))))
 
 (defun kremvax-test--start ()
@@ -1595,14 +1597,37 @@ MORE, a function, may set up more replies first."
     (should (equal (kremvax-test--messages (kremvax-thread-next-unread-thread))
                    '("No more unread posts")))))
 
+(defconst kremvax-test--show-new
+  "--json show d03c1b71f7077eda4bad83b661d7ed862bf4a1291a4cbc267368b5a03b42ea7f"
+  "The call that shows the thread in show-new.json, and marks it read.")
+
 (ert-deftest kremvax-test-thread-refresh ()
   (kremvax-test--with-stand-in
     (kremvax-test--open-thread "show-new")
     (kremvax--refresh-all)
-    (should (= (length (kremvax-test--calls)) 3))
-    (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
+    (should (equal (last (kremvax-test--calls) 1) (list kremvax-test--show-new)))
+    ;; Out of sight, it isn't marked read.  With posts waiting there, it
+    ;; stays as it is, and its header line counts them.
+    (let ((text (buffer-string)))
+      (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
+      (kremvax-test--reply "show" (string-replace "Gerry Sussman" "Gerald"
+                                                  (kremvax-test--json "show-new")))
+      (kremvax--refresh-all)
+      (should (equal (last (kremvax-test--calls) 2)
+                     (list kremvax-test--show-new (concat kremvax-test--show-new " --peek"))))
+      (should (equal (buffer-string) text))
+      (should (string-search " · 1 new post here: g shows it" (kremvax--thread-header))))
+    ;; With none waiting, it is drawn again.
+    (kremvax-test--reply "show" (string-replace
+                                 "\"unread\":true" "\"unread\":false"
+                                 (string-replace "Gerry Sussman" "Gerald"
+                                                 (kremvax-test--json "show-new"))))
     (kremvax--refresh-all)
-    (should (= (length (kremvax-test--calls)) 3))))
+    (should (string-search "Gerald" (buffer-string)))
+    (should-not (string-search "Gerry" (buffer-string)))
+    (should-not (string-search "new post" (kremvax--thread-header)))
+    (should (= 1 (seq-count (lambda (call) (equal call kremvax-test--show-new))
+                            (kremvax-test--calls))))))
 
 (ert-deftest kremvax-test-thread-quit ()
   (kremvax-test--with-stand-in
@@ -5001,23 +5026,29 @@ Batch Emacs is never idle."
     (kremvax-test--open-thread "show")
     (let ((kremvax-sync-interval 5)
           (text (buffer-string))
+          (unread (lambda (n)
+                    (let ((json (kremvax-test--json "show")))
+                      (dotimes (_ n)
+                        (setq json (replace-regexp-in-string
+                                    "\\`\\(\\(?:.\\|\n\\)*?\\)\"unread\":false"
+                                    "\\1\"unread\":true" json)))
+                      (kremvax-test--reply "show" json))))
           (shows (lambda ()
-                   (seq-count (lambda (call) (string-prefix-p "--json show" call))
+                   (seq-count (lambda (call)
+                                (and (string-prefix-p "--json show" call)
+                                     (not (string-suffix-p " --peek" call))))
                               (kremvax-test--calls)))))
       (should (= 1 (funcall shows)))
-      (kremvax-test--reply "threads" (kremvax-test--thread-list
-                                      "comp.lang.lisp" '("other" 3)
-                                      (list kremvax-test--thread-id 2)))
+      (funcall unread 2)
       (should-not (kremvax-test--messages
                     (kremvax-test--idle 5 (kremvax-test--timed-sync))))
-      ;; It isn't read again, so its new posts stay unread.
+      ;; Nothing is marked read, so its new posts stay unread.
       (should (= 1 (funcall shows)))
       (should (equal (buffer-string) text))
       (should (string-prefix-p
                " comp.lang.lisp · 2 new posts here: g shows them · People you don't know"
                (kremvax--thread-header)))
-      (kremvax-test--reply "threads" (kremvax-test--thread-list
-                                      "comp.lang.lisp" (list kremvax-test--thread-id 1)))
+      (funcall unread 1)
       (kremvax-test--idle 5 (kremvax-test--timed-sync))
       (should (string-match-p " · 1 new post here: g shows it · " (kremvax--thread-header)))
       ;; g shows it at once, before the sync ends, and even if that fails.
@@ -5027,6 +5058,7 @@ Batch Emacs is never idle."
       (should-not (string-match-p "new post" (kremvax--thread-header)))
       (kremvax-test--wait-for-sync)
       ;; With nothing waiting, g only syncs.
+      (funcall unread 0)
       (kremvax-sync)
       (should (= 2 (funcall shows))))))
 
@@ -5119,6 +5151,865 @@ Batch Emacs is never idle."
       ;; Until you open one.
       (kremvax-replies)
       (should kremvax--sync-timer))))
+
+;;;; A thread as a tree
+;;
+;; show-tree.json is a long thread with strangers collapsed.  Every post
+;; is new but alice's own, which she deleted.  Hal Abelson is muted.  A
+;; run of one stranger's post is below Gerry Sussman's, and a run of two
+;; at the end, whose first post changes the subject.  A post is named
+;; here by the first letters of its id:
+;;
+;;   9957 Mara Lindqvist, the first post
+;;   afe2   Guy Steele
+;;   f7ea     Mara Lindqvist
+;;   cf42       Gerry Sussman
+;;   279d         Kaz Ito, hidden
+;;   f96c     Alan Kay
+;;   956e       Guy Steele
+;;   7918       alice, deleted
+;;   072a   Hal Abelson, muted
+;;   74e0     Mara Lindqvist
+;;   e661   Priya Raman, hidden, "Reader macros"
+;;   3323     Ines Kowalczyk, hidden
+
+(defun kremvax-test--tree (&optional json more)
+  "Open the thread recorded as JSON, or show-tree.json, as a tree.
+MORE, a function, may set up more replies first."
+  (setq kremvax-thread-view 'tree)
+  (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+  (kremvax-test--open-thread (or json "show-tree") more))
+
+(defun kremvax-test--short (id)
+  "The first letters of ID, or nil."
+  (and id (substring id 0 4)))
+
+(defun kremvax-test--here ()
+  "The post on the line point is on in the tree, and the post below it.
+Each is the start of its id, or nil.  Point must be the same in the
+window of the tree, and the post below the one that is drawn there."
+  (with-current-buffer "*kremvax thread*"
+    (dolist (window (get-buffer-window-list nil nil t))
+      (should (= (window-point window) (point))))
+    (let ((below (and (get-buffer "*kremvax post*")
+                      (with-current-buffer "*kremvax post*"
+                        (should (get-buffer-window))
+                        (get-text-property (point-min) 'kremvax-post)))))
+      (should (equal below kremvax--shown))
+      (list (kremvax-test--short (get-text-property (line-beginning-position) 'kremvax-post))
+            (kremvax-test--short below)))))
+
+(defun kremvax-test--marked ()
+  "The posts marked read, in order, by the start of their ids."
+  (seq-keep (lambda (call)
+              (and (string-prefix-p "--json mark-read " call)
+                   (substring call 17 21)))
+            (kremvax-test--calls)))
+
+(defun kremvax-test--tree-dots ()
+  "The posts with a dot in the tree, by the start of their ids."
+  (with-current-buffer "*kremvax thread*"
+    (save-excursion
+      (goto-char (point-min))
+      (let ((posts nil))
+        (while (not (eobp))
+          (when (looking-at-p " ●")
+            (push (kremvax-test--short (get-text-property (point) 'kremvax-post)) posts))
+          (forward-line 1))
+        (nreverse posts)))))
+
+(defun kremvax-test--tree-line (id)
+  "Go to the line of the tree whose post has an id that begins with ID.
+That is without showing the post, as with `next-line'."
+  (set-buffer "*kremvax thread*")
+  (goto-char (point-min))
+  (while (not (string-prefix-p id (or (get-text-property (point) 'kremvax-post) "")))
+    (should (zerop (forward-line 1)))
+    (should-not (eobp)))
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-point window (point))))
+
+(defmacro kremvax-test--in-post (&rest body)
+  "Run BODY with the window of the post below the tree selected."
+  (declare (indent 0) (debug t))
+  `(progn
+     (select-window (get-buffer-window "*kremvax post*"))
+     (set-buffer "*kremvax post*")
+     ,@body))
+
+(ert-deftest kremvax-test-guides ()
+  (should (equal (kremvax--guides '(0 1 2 3 2 1 2))
+                 '("" "├─" "│ ├─" "│ │ └─" "│ └─" "└─" "  └─")))
+  ;; The two posts at depth 2 answer different posts.
+  (should (equal (kremvax--guides '(0 1 2 1 2)) '("" "├─" "│ └─" "└─" "  └─")))
+  (should (equal (kremvax--guides '(0)) '("")))
+  (should-not (kremvax--guides nil)))
+
+(ert-deftest kremvax-test-tree ()
+  (kremvax-test--with-stand-in
+    (cl-letf* ((data (kremvax-test--parse (kremvax-test--json "show-tree")))
+               (last (alist-get 'created_at (aref (alist-get 'posts data) 7)))
+               ((symbol-function 'float-time) (lambda (&rest _) (+ last 300))))
+      (kremvax-test--tree))
+    (should (equal (kremvax--thread-header)
+                   (concat " Macros vs. functions for DSLs · comp.lang.lisp"
+                           " · People you don't know: collapsed")))
+    (should truncate-lines)
+    (should-not visual-line-mode)
+    (should (equal
+             (mapcar (lambda (line) (truncate-string-to-width line 58))
+                     (kremvax-test--lines))
+             '("   2d  Mara Lindqvist ✓  I'm building a small DSL for desc"
+               " ● 2d  Guy Steele ✓      ├─Functions first, always. A macr"
+               " ● 2d  Mara Lindqvist ✓  │ ├─That's the part I kept missin"
+               " ● 1d  Gerry Sussman ✓   │ │ └─Exactly. And when you do te"
+               "       1 post            │ │   └─from someone you don't kn"
+               " ● 1d  Alan Kay          │ └─Counterpoint: with a lambda i"
+               " ● 1d  Guy Steele ✓      │   ├─Fair, but the macro can kee"
+               "   5m  alice             │   └─(deleted)"
+               "   1d  Hal Abelson ✓     ├─muted"
+               " ● 1d  Mara Lindqvist ✓  │ └─I hadn't thought of reading A"
+               "       2 posts           └─from people you don't know: RET")))
+    ;; Whom you trust someone through is in the tooltip.
+    (search-forward "Lindqvist ✓")
+    (should (equal (get-text-property (1- (point)) 'help-echo)
+                   "Trusted through others: you → Guy Steele → Mara Lindqvist"))
+    ;; The line of the post below is shaded, to the edge of the window.
+    (let ((shaded (lambda (position)
+                    (and (memq 'kremvax-shown (ensure-list (get-text-property position 'face)))
+                         t))))
+      (should (funcall shaded (line-end-position)))
+      (should (funcall shaded (line-beginning-position)))
+      (should-not (funcall shaded (1+ (line-end-position)))))
+    ;; The post, at the left edge, in a mode with the same keys.
+    (should (equal (kremvax-test--here) '("9957" "9957")))
+    (with-current-buffer "*kremvax post*"
+      (should (derived-mode-p 'kremvax-post-mode 'kremvax-thread-mode))
+      (should (eq (keymap-lookup (current-local-map) "n") #'kremvax-thread-next-new))
+      (should visual-line-mode)
+      (should-not header-line-format)
+      (should (string-match-p "\\`Mara Lindqvist ✓ via Guy Steele · [-0-9: ]+\nI'm building"
+                              (buffer-string)))
+      (should (equal (get-text-property (point-min) 'line-prefix) ""))
+      (should (string-suffix-p "touching the macro.\n" (buffer-string))))))
+
+(ert-deftest kremvax-test-tree-changed-subject ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-thread-toggle-all)
+    (kremvax-test--tree-line "e661")
+    (should (looking-at-p ".*Priya Raman  +└─Reader macros  Reader macros are a different"))
+    (kremvax-thread-toggle)
+    (with-current-buffer "*kremvax post*"
+      (should (string-search "\nSubject: Reader macros (was: Macros vs. functions for DSLs)\n"
+                             (buffer-string))))))
+
+(ert-deftest kremvax-test-tree-words ()
+  (let ((words (lambda (&rest post) (kremvax--tree-words post))))
+    (should (equal (funcall words '(excerpt . "Hello, @nooga!")) "Hello, @nooga!"))
+    (should (equal-including-properties
+             (funcall words '(excerpt . "> Only a quote"))
+             (propertize "> Only a quote" 'face 'kremvax-quote)))
+    (should (equal (funcall words '(excerpt . nil)) "(deleted)"))
+    (should (equal (funcall words '(excerpt . "Hidden") '(muted . t) '(new_subject . "Sub"))
+                   "Sub  muted"))
+    ;; Text from other people.
+    (should (equal (funcall words '(excerpt . "a\u202eb\nc")) (kremvax--clean-line "a\u202eb\nc")))
+    (should-not (string-search "\u202e" (funcall words '(excerpt . "a\u202eb"))))))
+
+(ert-deftest kremvax-test-tree-reads-one-post ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (setq kremvax-thread-view 'tree)
+    (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-tree"))
+    (kremvax-thread-show "9957580a")
+    (set-buffer "*kremvax thread*")
+    ;; The post is marked read before the lists are drawn again.
+    (should (equal (cdr (kremvax-test--calls))
+                   '("--json threads comp.lang.lisp"
+                     "--json show 9957580a --peek"
+                     "--json mark-read 9957580ae43399c35a2ed5edc409c3428b105d35a15718c3cd8c8ad48b58148e"
+                     "--json threads comp.lang.lisp")))
+    (should (equal (kremvax-test--tree-dots)
+                   '("afe2" "f7ea" "cf42" "f96c" "956e" "74e0")))
+    ;; Moving point only moves point.
+    (forward-line 3)
+    (kremvax--thread-render)
+    (should (equal (kremvax-test--marked) '("9957")))
+    (kremvax-thread-toggle)
+    (should (equal (kremvax-test--here) '("cf42" "cf42")))
+    (should (equal (kremvax-test--marked) '("9957" "cf42")))
+    (should (equal (kremvax-test--tree-dots) '("afe2" "f7ea" "f96c" "956e" "74e0")))
+    ;; Once read, it isn't marked again.
+    (kremvax-thread-previous-post)
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("cf42" "cf42")))
+    (should (equal (kremvax-test--marked) '("9957" "cf42" "f7ea")))
+    (should (= 2 (seq-count (lambda (call) (equal call "--json threads comp.lang.lisp"))
+                            (kremvax-test--calls))))))
+
+(ert-deftest kremvax-test-tree-opens-at-the-first-new ()
+  (let ((unread (lambda (&rest ids)
+                  (json-serialize
+                   (let ((data (json-parse-string (kremvax-test--json "show-tree")
+                                                  :object-type 'alist)))
+                     (seq-doseq (post (alist-get 'posts data))
+                       (setf (alist-get 'unread post)
+                             (if (member (kremvax-test--short (alist-get 'id post)) ids)
+                                 t :false)))
+                     data)
+                   :false-object :false))))
+    (dolist (case (list (cons (funcall unread "f96c" "956e") "f96c")
+                        (cons (funcall unread) "9957")))
+      (kremvax-test--with-stand-in
+        (kremvax-test--tree nil (lambda () (kremvax-test--reply "show" (car case))))
+        (should (equal (kremvax-test--here) (list (cdr case) (cdr case))))
+        ;; Opened again, that one is read now.
+        (kremvax-test--reply "show" (if (equal (cdr case) "f96c")
+                                        (funcall unread "956e")
+                                      (car case)))
+        (kremvax-test--tree-line "74e0")
+        (kremvax-thread-toggle)
+        (kremvax-thread-show "9957580a")
+        (should (equal (kremvax-test--here)
+                       (if (equal (cdr case) "f96c") '("956e" "956e") '("9957" "9957"))))))))
+
+(ert-deftest kremvax-test-tree-moving ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-thread-next-new)
+    (kremvax-thread-next-new)
+    (kremvax-thread-next-new)
+    (should (equal (kremvax-test--here) '("cf42" "cf42")))
+    ;; Over the folded line, and later over the muted post.
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    (kremvax-thread-next-new)
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("7918" "7918")))
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("74e0" "74e0")))
+    (should (equal (kremvax-test--messages (kremvax-thread-next-post)) '("No more posts")))
+    (should (equal (kremvax-test--messages (kremvax-thread-next-new)) '("No more new posts")))
+    (should (equal (kremvax-test--messages (kremvax-thread-previous-new))
+                   '("No earlier new posts")))
+    (should (equal (kremvax-test--here) '("74e0" "74e0")))
+    ;; A muted parent stays folded, below too.
+    (kremvax-thread-parent)
+    (should (equal (kremvax-test--here) '("072a" "072a")))
+    (with-current-buffer "*kremvax post*"
+      (should (equal (buffer-string) "Hal Abelson · muted: RET shows it\n")))
+    (should-not (member "072a" (kremvax-test--marked)))
+    (kremvax-thread-parent)
+    (should (equal (kremvax-test--here) '("9957" "9957")))
+    (let ((err (should-error (kremvax-thread-parent) :type 'user-error)))
+      (should (equal (cadr err) "This is the first post")))
+    (should (equal (kremvax-test--messages (kremvax-thread-previous-post))
+                   '("No earlier posts")))
+    (should (equal (kremvax-test--marked)
+                   '("9957" "afe2" "f7ea" "cf42" "f96c" "956e" "74e0")))
+    (should-not (kremvax-test--tree-dots))))
+
+(ert-deftest kremvax-test-tree-from-the-post ()
+  ;; Its keys act on the tree, and you stay in its window.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--in-post
+      (kremvax-thread-next-new)
+      (should (equal (kremvax-test--here) '("afe2" "afe2")))
+      (should (eq (window-buffer) (get-buffer "*kremvax post*")))
+      (goto-char (point-max))
+      (set-window-point nil (point))
+      (kremvax-thread-next-post)
+      ;; The next post starts at its top.
+      (should (= (point) (window-point) (point-min)))
+      (should (= (window-start) (point-min)))
+      (should (equal (kremvax-test--here) '("f7ea" "f7ea")))
+      ;; They go on from the post you see, wherever point is in the tree.
+      (kremvax-test--tree-line "74e0")
+      (kremvax-test--in-post
+        (kremvax-thread-parent))
+      (should (equal (kremvax-test--here) '("afe2" "afe2")))
+      (kremvax-test--in-post
+        (kremvax-thread-toggle-all)
+        (kremvax-thread-copy-id)
+        (should (string-prefix-p "afe2" (car kill-ring)))
+        (goto-char (point-max))
+        (kremvax-thread-copy-npub)
+        (should (equal (car kill-ring)
+                       (alist-get 'npub (alist-get 'author (kremvax--post-at-point))))))
+      (with-current-buffer "*kremvax thread*"
+        (should kremvax--all)
+        (should (= (length (kremvax-test--lines)) 12))))))
+
+(ert-deftest kremvax-test-tree-folded ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--find "2 posts")
+    (kremvax-thread-toggle)
+    (should (looking-at-p " +2 posts +├─from people you don't know: RET hides them$"))
+    (should (= (length (kremvax-test--lines)) 13))
+    (should (equal (cadr (kremvax-test--here)) "9957"))
+    ;; Shown, a hidden post is read, though it didn't count as unread.
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("e661" "e661")))
+    (should (equal (kremvax-test--marked) '("9957" "e661")))
+    (kremvax-test--find "2 posts")
+    (kremvax-thread-toggle)
+    (should (looking-at-p " +2 posts +└─from people you don't know: RET shows them$"))
+    (should (= (length (kremvax-test--lines)) 11))
+    ;; What is shown stays below, without a line of its own.
+    (with-current-buffer "*kremvax post*"
+      (should (looking-at-p "Priya Raman · ")))
+    ;; A muted post.
+    (kremvax-test--tree-line "072a")
+    (kremvax-thread-toggle)
+    (should (equal (kremvax-test--here) '("072a" "072a")))
+    (should (looking-at-p ".*├─muted$"))
+    (with-current-buffer "*kremvax post*"
+      (should (looking-at-p "Hal Abelson ✓ .* · muted: RET hides it$")))
+    (should (equal (car (last (kremvax-test--marked))) "072a"))
+    (kremvax-thread-toggle)
+    (with-current-buffer "*kremvax post*"
+      (should (equal (buffer-string) "Hal Abelson · muted: RET shows it\n")))
+    ;; Also from there.
+    (kremvax-test--in-post
+      (kremvax-thread-toggle)
+      (should (looking-at-p "Hal Abelson ✓ .* · muted: RET hides it$")))))
+
+(ert-deftest kremvax-test-tree-older-quotes ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree "show-older-quotes")
+    (kremvax-test--tree-line "894d")
+    (let ((folded (lambda ()
+                    (with-current-buffer "*kremvax post*"
+                      (count-matches "RET shows them)" (point-min) (point-max))))))
+      (kremvax-thread-toggle)
+      (should (= (funcall folded) 2))
+      ;; On the line of the post shown, RET opens them.
+      (kremvax-thread-toggle)
+      (should (= (funcall folded) 0))
+      (kremvax-thread-toggle)
+      (should (= (funcall folded) 2))
+      (kremvax-test--in-post
+        (goto-char (point-min))
+        (search-forward "(older quotes")
+        (kremvax-thread-toggle))
+      (should (= (funcall folded) 1))
+      ;; They stay open while you read another post.
+      (kremvax-thread-previous-post)
+      (kremvax-thread-next-post)
+      (should (equal (kremvax-test--here) '("894d" "894d")))
+      (should (= (funcall folded) 1)))
+    ;; With nothing to open there.
+    (kremvax-test--tree-line "fe93")
+    (kremvax-thread-toggle)
+    (should (equal (kremvax-test--messages (kremvax-thread-toggle))
+                   '("This post is shown below")))
+    (goto-char (point-max))
+    (let ((err (should-error (kremvax-thread-toggle) :type 'user-error)))
+      (should (equal (cadr err) "Nothing is folded here")))))
+
+(ert-deftest kremvax-test-tree-click ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (let ((click (lambda (text)
+                   (let ((position (save-excursion (goto-char (point-min))
+                                                   (search-forward text)
+                                                   (match-beginning 0))))
+                     (should (eq (get-text-property position 'mouse-face) 'highlight))
+                     (should (eq (key-binding [mouse-2] nil nil position)
+                                 #'kremvax-thread-click))
+                     (kremvax-thread-click
+                      (list 'mouse-2 (list (get-buffer-window) position '(0 . 0) 0
+                                           nil position)))))))
+      (funcall click "Counterpoint")
+      (should (equal (kremvax-test--here) '("f96c" "f96c")))
+      (funcall click "2 posts")
+      (should (string-search "RET hides them" (buffer-string)))
+      (funcall click "Hal Abelson")
+      (should (equal (kremvax-test--here) '("072a" "072a"))))))
+
+(ert-deftest kremvax-test-tree-read-on ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--reply "threads" (kremvax-test--thread-list
+                                    "comp.lang.lisp" '("next1" 2)))
+    (let ((seen (list nil)) (scrolled nil))
+      ;; Batch Emacs doesn't know what fits in a window.
+      (cl-letf (((symbol-function 'window-end)
+                 (lambda (&optional window _)
+                   (should (eq (window-buffer window) (get-buffer "*kremvax post*")))
+                   (with-current-buffer (window-buffer window)
+                     (if (member kremvax--shown seen) (point-max) (point-min)))))
+                ((symbol-function 'scroll-up-command)
+                 (lambda (&optional _)
+                   (should (eq (window-buffer) (get-buffer "*kremvax post*")))
+                   (push kremvax--shown seen)
+                   (setq scrolled (append scrolled (list (kremvax-test--short kremvax--shown)))))))
+        ;; First through the post, then on to the next.
+        (kremvax-thread-scroll)
+        (should (equal scrolled '("9957")))
+        (should (equal (kremvax-test--here) '("9957" "9957")))
+        (kremvax-thread-scroll)
+        (should (equal (kremvax-test--here) '("afe2" "afe2")))
+        ;; On the line of another post, that one first.
+        (kremvax-test--tree-line "f96c")
+        (kremvax-thread-scroll)
+        (should (equal (kremvax-test--here) '("f96c" "f96c")))
+        ;; On a folded line, or a muted post, it goes on with the post below.
+        (kremvax-test--find "2 posts")
+        (kremvax-thread-scroll)
+        (should (equal scrolled '("9957" "f96c")))
+        (kremvax-test--tree-line "072a")
+        (kremvax-thread-scroll)
+        (should (equal (kremvax-test--here) '("74e0" "74e0")))
+        (kremvax-test--in-post
+          (kremvax-thread-scroll)
+          (should (equal scrolled '("9957" "f96c" "74e0")))
+          ;; After the last new post, the next thread.
+          (kremvax-test--reply "show" (kremvax-test--json "show-new"))
+          (kremvax-thread-scroll)
+          (should (eq (window-buffer) (get-buffer "*kremvax post*"))))
+        (should (member "--json show next1 --peek" (kremvax-test--calls)))
+        (should (equal (cadr (kremvax-test--here))
+                       (kremvax-test--short
+                        (with-current-buffer "*kremvax thread*"
+                          (alist-get 'id (seq-find (lambda (post) (alist-get 'unread post))
+                                                   (alist-get 'posts kremvax--show)))))))
+        (should (= 2 (length (window-list))))))))
+
+(ert-deftest kremvax-test-tree-scroll-back ()
+  (kremvax-test--with-stand-in
+    (dolist (key '("DEL" "S-SPC"))
+      (should (eq (keymap-lookup kremvax-thread-mode-map key) #'kremvax-thread-scroll-back)))
+    (let ((where nil))
+      (cl-letf (((symbol-function 'scroll-down-command)
+                 (lambda (&optional arg) (push (list (buffer-name (window-buffer)) arg) where))))
+        (kremvax-test--open-thread "show")
+        (kremvax-thread-scroll-back 3)
+        (kremvax-thread-toggle-tree)
+        (kremvax-thread-scroll-back)
+        (kremvax-test--in-post
+          (kremvax-thread-scroll-back)))
+      (should (equal where '(("*kremvax post*" nil) ("*kremvax post*" nil)
+                             ("*kremvax thread*" 3)))))))
+
+(ert-deftest kremvax-test-tree-switch ()
+  (kremvax-test--with-stand-in
+    (should (eq (keymap-lookup kremvax-thread-mode-map "T") #'kremvax-thread-toggle-tree))
+    (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+    (kremvax-test--open-thread "show-tree")
+    (should (equal (cadr (kremvax-test--calls)) "--json show fcf5629e"))
+    (kremvax-test--find "Counterpoint")
+    (forward-line -1)
+    (set-window-point nil (point))
+    (kremvax-thread-toggle-tree)
+    ;; On the same post, with the posts that were new still marked.
+    (should (eq kremvax-thread-view 'tree))
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    (should (equal (kremvax-test--tree-dots) '("9957" "afe2" "f7ea" "cf42" "956e" "74e0")))
+    (should (= 1 (seq-count (lambda (call) (string-prefix-p "--json show" call))
+                            (kremvax-test--calls))))
+    ;; Back, from the window of the post.
+    (kremvax-thread-next-new)
+    (kremvax-test--in-post
+      (kremvax-thread-toggle-tree))
+    (should (eq kremvax-thread-view 'posts))
+    (should (equal (car (last (kremvax-test--calls)))
+                   "--json show 9957580ae43399c35a2ed5edc409c3428b105d35a15718c3cd8c8ad48b58148e"))
+    (should (= 1 (length (window-list))))
+    (should-not (get-buffer "*kremvax post*"))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax thread*"
+      (should (string-prefix-p "956e" (kremvax-test--post-id)))
+      (should (= (point) (window-point)))
+      (should (looking-at-p "Guy Steele ✓"))
+      (should-not truncate-lines)
+      (should visual-line-mode)
+      (should (string-prefix-p " comp.lang.lisp · " (kremvax--thread-header)))
+      ;; From a folded line, the post above it.
+      (kremvax-test--find "(2 posts")
+      (set-window-point nil (point))
+      (kremvax-thread-toggle-tree)
+      (should (equal (kremvax-test--here) '("74e0" "74e0")))
+      (kremvax-thread-toggle-tree)
+      ;; From the subject, the first new post.
+      (goto-char (point-min))
+      (set-window-point nil (point))
+      (kremvax-thread-toggle-tree)
+      (should (equal (cadr (kremvax-test--here)) "9957")))))
+
+(ert-deftest kremvax-test-tree-switch-stays ()
+  ;; The next thread opens in the view you used last.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-thread-toggle-tree)
+    (kremvax-test--reply "show" (kremvax-test--json "show-new"))
+    (kremvax-thread-show "d03c1b71")
+    (should (member "--json show d03c1b71" (kremvax-test--calls)))
+    (should (= 1 (length (window-list))))
+    (set-buffer "*kremvax thread*")
+    (kremvax-thread-toggle-tree)
+    (kremvax-thread-show "fcf5629e")
+    (should (member "--json show fcf5629e --peek" (kremvax-test--calls)))
+    (should (= 2 (length (window-list))))
+    ;; Set to all posts elsewhere, it closes the window below.
+    (setq kremvax-thread-view 'posts)
+    (kremvax-thread-show "fcf5629e")
+    (should (= 1 (length (window-list))))
+    (with-current-buffer "*kremvax thread*"
+      (should-not kremvax--tree)
+      (should-not truncate-lines))))
+
+(ert-deftest kremvax-test-tree-switch-fails ()
+  ;; If Kremvax can't show the thread, nothing changes.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--reply "show" "" 1 "kremvax: no\n")
+    (should-error (kremvax-thread-toggle-tree))
+    (should (eq kremvax-thread-view 'tree))
+    (should kremvax--tree)
+    (should (equal (kremvax-test--here) '("9957" "9957")))))
+
+(ert-deftest kremvax-test-tree-quit ()
+  (kremvax-test--with-stand-in
+    (let ((open (lambda ()
+                  (with-current-buffer "*kremvax: comp.lang.lisp*"
+                    (kremvax-threads-open))
+                  (set-buffer "*kremvax thread*")))
+          (lists (lambda ()
+                   (seq-count (lambda (call) (string-prefix-p "--json threads" call))
+                              (kremvax-test--calls))))
+          (closed (lambda ()
+                    (should-not (get-buffer "*kremvax thread*"))
+                    (should-not (get-buffer "*kremvax post*"))
+                    (should (= 1 (length (window-list))))
+                    (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*"))))))
+      (kremvax-test--open-threads)
+      (setq kremvax-thread-view 'tree)
+      (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+      (kremvax-test--reply "show" (kremvax-test--json "show-tree"))
+      (funcall open)
+      (should (= 2 (funcall lists)))
+      ;; The lists have counted all that was read.
+      (kremvax-thread-quit)
+      (funcall closed)
+      (should (= 2 (funcall lists)))
+      (funcall open)
+      (kremvax-thread-next-new)
+      (kremvax-test--in-post
+        (kremvax-thread-quit))
+      (funcall closed)
+      ;; Now they count again.
+      (should (= 4 (funcall lists)))
+      ;; The post alone on the screen.
+      (funcall open)
+      (kremvax-test--in-post
+        (delete-other-windows)
+        (kremvax-thread-quit))
+      (funcall closed)
+      ;; Killed in another way.
+      (funcall open)
+      (kill-buffer "*kremvax thread*")
+      (should-not (get-buffer "*kremvax post*"))
+      (should (= 1 (length (window-list)))))))
+
+(ert-deftest kremvax-test-tree-windows-closed ()
+  ;; Whichever of the two is left, the keys bring back the other.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--in-post
+      (delete-other-windows)
+      (kremvax-thread-next-new))
+    (should (= 2 (length (window-list))))
+    (should (eq (window-next-sibling (get-buffer-window "*kremvax thread*"))
+                (get-buffer-window "*kremvax post*")))
+    (should (equal (kremvax-test--here) '("afe2" "afe2")))
+    (select-window (get-buffer-window "*kremvax thread*"))
+    (set-buffer "*kremvax thread*")
+    (delete-other-windows)
+    (kremvax-thread-toggle)
+    (should (= 2 (length (window-list))))
+    (delete-other-windows)
+    (kremvax-thread-scroll)
+    (should (= 2 (length (window-list))))
+    (should (equal (kremvax-test--here) '("afe2" "afe2")))
+    ;; Killed, the post comes back too.
+    (kill-buffer "*kremvax post*")
+    (delete-other-windows)
+    (kremvax-thread-next-new)
+    (should (equal (kremvax-test--here) '("f7ea" "f7ea")))))
+
+(ert-deftest kremvax-test-tree-height ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (let ((tree (get-buffer-window "*kremvax thread*"))
+          (post (get-buffer-window "*kremvax post*")))
+      ;; Eleven lines don't fit in a third.
+      (should (<= (window-total-height tree)
+                  (/ (+ (window-total-height tree) (window-total-height post)) 3)))
+      (should (>= (window-total-height tree) 6))
+      ;; Two do.
+      (kremvax-test--reply "show" (kremvax-test--json "show-before"))
+      (kremvax-thread-show "11b51b55")
+      (should (= (window-body-height tree) 2))
+      ;; Given another height, it keeps that.
+      (adjust-window-trailing-edge tree 3)
+      (kremvax-test--reply "show" (kremvax-test--json "show-tree"))
+      (kremvax-thread-show "9957580a")
+      (should (= (window-body-height tree) 5)))))
+
+(ert-deftest kremvax-test-tree-no-room ()
+  (kremvax-test--with-stand-in
+    (split-window nil 3)
+    (let ((err (should-error (kremvax-test--tree) :type 'user-error)))
+      (should (equal (cadr err) "This window is too small for a tree and a post")))
+    ;; Unseen, nothing was read.
+    (should-not (kremvax-test--marked))))
+
+(ert-deftest kremvax-test-tree-everything-folded ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree nil
+                        (lambda ()
+                          (let ((data (json-parse-string (kremvax-test--json "show-tree")
+                                                         :object-type 'alist)))
+                            (setf (alist-get 'lines data)
+                                  [((hidden . [0 1 2]) (depth . 0))])
+                            (seq-doseq (post (alist-get 'posts data))
+                              (setf (alist-get 'unread post) :false))
+                            (kremvax-test--reply "show" (json-serialize data)))))
+    (should (= 1 (length (window-list))))
+    (should (equal (kremvax-test--here) '(nil nil)))
+    (should-not (kremvax-test--marked))
+    (kremvax-thread-toggle)
+    (kremvax-thread-next-post)
+    (should (equal (kremvax-test--here) '("9957" "9957")))
+    (should (= 2 (length (window-list))))))
+
+(ert-deftest kremvax-test-tree-mark-read-fails ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--reply "mark-read" "" 1 "kremvax: disk full\n")
+    (should-error (kremvax-thread-next-new))
+    ;; You see it, but it stays new.
+    (should (equal (kremvax-test--here) '("afe2" "afe2")))
+    (should (member "afe2" (kremvax-test--tree-dots)))))
+
+(ert-deftest kremvax-test-tree-other-keys ()
+  ;; Trust, mutes and likes act on the post, from either window, and the
+  ;; two are drawn again together.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-thread-next-new)
+    (kremvax-test--reply "like" (kremvax-test--json "like"))
+    (setq kremvax-sync-after-post nil)
+    (unwind-protect
+        (kremvax-test--in-post
+          (kremvax-like-post)
+          (should (string-prefix-p "--json like afe2" (car (last (kremvax-test--calls)))))
+          (should (string-search "♥ " (buffer-string)))
+          (kremvax-test--reply "mute-author" (kremvax-test--json "mute-author"))
+          (kremvax-test--reply "show" (string-replace
+                                       "\"name\":\"Guy Steele\"" "\"name\":\"Guy L. Steele\""
+                                       (kremvax-test--json "show-tree")))
+          (kremvax-mute-author)
+          (should (looking-at-p "Guy L\\. Steele")))
+      (setq kremvax-sync-after-post t))
+    (should (member "--json show 9957580ae43399c35a2ed5edc409c3428b105d35a15718c3cd8c8ad48b58148e --peek"
+                    (kremvax-test--calls)))
+    (should (equal (kremvax-test--here) '("afe2" "afe2")))
+    (with-current-buffer "*kremvax thread*"
+      (should (looking-at-p ".*Guy L\\. Steele"))
+      ;; A folded post must be opened first.
+      (kremvax-test--tree-line "072a")
+      (let ((err (should-error (kremvax-like-post) :type 'user-error)))
+        (should (equal (cadr err) "RET shows what is folded here first"))))))
+
+(ert-deftest kremvax-test-tree-out-of-sight ()
+  ;; It is drawn again, and marks nothing read.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (switch-to-buffer (get-buffer-create "*scratch*"))
+    (delete-other-windows)
+    (kremvax-test--reply "show" (string-replace
+                                 "\"name\":\"Alan Kay\"" "\"name\":\"Alan C. Kay\""
+                                 (kremvax-test--json "show-tree")))
+    (kremvax--refresh-all)
+    (with-current-buffer "*kremvax thread*"
+      (should (string-search "Alan C. Kay" (buffer-string))))
+    (should (equal (kremvax-test--marked) '("9957")))
+    (should (= 1 (length (window-list))))
+    (should-not (member "--json show 9957580ae43399c35a2ed5edc409c3428b105d35a15718c3cd8c8ad48b58148e"
+                        (kremvax-test--calls)))))
+
+(ert-deftest kremvax-test-tree-timed-sync ()
+  ;; New posts get a dot, and point and the post below stay.
+  (kremvax-test--with-stand-in
+    (kremvax-test--start)
+    (kremvax-test--reply "sync" (kremvax-test--json "sync"))
+    (kremvax)
+    (kremvax-test--tree nil (lambda ()
+                              (kremvax-test--reply
+                               "show" (string-replace
+                                       "\"unread\":true" "\"unread\":false"
+                                       (kremvax-test--json "show-tree")))))
+    (kremvax-test--tree-line "cf42")
+    (kremvax-thread-toggle)
+    (should-not (kremvax-test--tree-dots))
+    (kremvax-test--reply "show" (kremvax-test--json "show-tree"))
+    (let ((kremvax-sync-interval 5)
+          (marked (kremvax-test--marked)))
+      (kremvax-test--idle 5 (kremvax-test--timed-sync))
+      (should (equal (kremvax-test--tree-dots)
+                     '("9957" "afe2" "f7ea" "cf42" "f96c" "956e" "74e0")))
+      (should (equal (kremvax-test--here) '("cf42" "cf42")))
+      (should (equal (kremvax-test--marked) marked))
+      (should-not (string-search "new post" (kremvax--thread-header))))))
+
+(ert-deftest kremvax-test-tree-post-gone ()
+  ;; You deleted your post, which nobody had answered.
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--tree-line "7918")
+    (kremvax-thread-toggle)
+    (let* ((data (kremvax-test--parse (kremvax-test--json "show-tree")))
+           (posts (alist-get 'posts data)))
+      (setf (alist-get 'posts data)
+            (vconcat (seq-remove (lambda (post) (string-prefix-p "7918" (alist-get 'id post)))
+                                 posts))
+            (alist-get 'lines data)
+            [((post . 0) (depth . 0)) ((post . 1) (depth . 1)) ((post . 2) (depth . 2))
+             ((post . 5) (depth . 2)) ((post . 6) (depth . 3)) ((post . 7) (depth . 1))])
+      (kremvax-test--tree-line "7918")
+      (kremvax--thread-take data))
+    (should (kremvax--post-by-id kremvax--shown))
+    (should (equal (car (kremvax-test--here)) (cadr (kremvax-test--here))))))
+
+(ert-deftest kremvax-test-tree-from-replies ()
+  (kremvax-test--with-stand-in
+    (setq kremvax-thread-view 'tree)
+    (kremvax-test--start-replies)
+    (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+    (kremvax-replies)
+    (with-current-buffer "*kremvax replies*"
+      (goto-char (kremvax--line-with 'kremvax-reply kremvax-test--nooga-reply))
+      (set-window-point nil (point))
+      (kremvax-replies-open))
+    ;; Only the reply is read, not Mara's above it.
+    (should (equal (kremvax-test--here) (make-list 2 (substring kremvax-test--nooga-reply 0 4))))
+    (should (equal (kremvax-test--marked) (list (substring kremvax-test--nooga-reply 0 4))))
+    (should (kremvax-test--tree-dots))
+    (with-current-buffer "*kremvax thread*"
+      (kremvax-thread-quit))
+    (should (eq (window-buffer) (get-buffer "*kremvax replies*")))
+    (should (= 1 (length (window-list))))))
+
+(ert-deftest kremvax-test-tree-not-followed ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--reply "groups" kremvax-test--no-groups)
+    (kremvax-test--tree)
+    (should (string-suffix-p
+             "You don't follow comp.lang.lisp, so later posts may be missing: S looks for them\n"
+             (buffer-string)))
+    (goto-char (point-max))
+    (should-error (kremvax-reply) :type 'user-error)))
+
+(ert-deftest kremvax-test-tree-reply ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree)
+    (kremvax-test--reply "reply" (kremvax-test--json "reply-draft"))
+    (kremvax-test--tree-line "f96c")
+    ;; Without a quote, the post stays above the draft.
+    (kremvax-reply)
+    (should (string-prefix-p "--json reply f96c"
+                             (car (seq-filter (lambda (call) (string-search " --draft" call))
+                                              (kremvax-test--calls)))))
+    (kremvax-test--draft)
+    (should (eq (window-buffer) (current-buffer)))
+    (should (= 2 (length (window-list))))
+    (let ((above (window-prev-sibling)))
+      (should (eq (window-buffer above) (get-buffer "*kremvax post*")))
+      (with-current-buffer "*kremvax post*"
+        (should (looking-at-p "Alan Kay · "))))
+    ;; A sync meanwhile leaves the windows alone.
+    (kremvax--refresh-all)
+    (should-not (get-buffer-window "*kremvax thread*"))
+    (should (= 2 (length (window-list))))
+    (kremvax-compose-kill)
+    (should-not (kremvax-test--drafts))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (should (= 2 (length (window-list))))
+    (should (eq (window-next-sibling) (get-buffer-window "*kremvax post*")))
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    ;; With a quote, the draft has the place of both.
+    (kremvax-test--in-post
+      (kremvax-reply-with-quote))
+    (kremvax-test--draft)
+    (should (= 1 (length (window-list))))
+    (should (eq (window-buffer) (current-buffer)))
+    (kremvax-compose-kill)
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    (should (= 2 (length (window-list))))
+    ;; So has a new thread.
+    (kremvax-test--reply "post" (kremvax-test--json "post-draft"))
+    (set-buffer "*kremvax thread*")
+    (kremvax-post "comp.lang.lisp")
+    (kremvax-test--draft)
+    (should (= 1 (length (window-list))))
+    (kremvax-compose-kill)
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    ;; However the windows were changed since, the tree comes back.
+    (set-buffer "*kremvax thread*")
+    (kremvax-reply)
+    (kremvax-test--draft)
+    (delete-other-windows)
+    (kremvax-compose-kill)
+    (should (equal (kremvax-test--here) '("f96c" "f96c")))
+    (should (= 2 (length (window-list))))))
+
+(ert-deftest kremvax-test-tree-reply-and-quit ()
+  ;; After a draft, q still goes back to the list.
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-threads)
+    (setq kremvax-thread-view 'tree)
+    (kremvax-test--reply "mark-read" (kremvax-test--json "mark-read"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-tree"))
+    (kremvax-test--reply "reply" (kremvax-test--json "reply-draft"))
+    (dolist (command '(kremvax-reply kremvax-reply-with-quote))
+      (set-buffer "*kremvax: comp.lang.lisp*")
+      (kremvax-threads-open)
+      (set-buffer "*kremvax thread*")
+      (funcall command)
+      (kremvax-test--draft)
+      (kremvax-compose-kill)
+      (set-buffer "*kremvax thread*")
+      (kremvax-thread-quit)
+      (should (= 1 (length (window-list))))
+      (should (eq (window-buffer) (get-buffer "*kremvax: comp.lang.lisp*"))))))
+
+(ert-deftest kremvax-test-tree-reply-send ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--tree "show-before")
+    (kremvax-test--tree-line (substring kremvax-test--kaz-reply 0 4))
+    (kremvax-test--reply "reply.once" (kremvax-test--json "reply-draft"))
+    (kremvax-test--reply "reply" (kremvax-test--json "reply"))
+    (kremvax-test--reply "show" (kremvax-test--json "show-reply"))
+    (kremvax-test--reply "sync" (kremvax-test--json "sync-sent"))
+    (kremvax-reply)
+    (kremvax-test--draft)
+    (insert "And that is what makes restarts possible.\n")
+    (kremvax-compose-send)
+    ;; Your reply has a line in the tree, and shows below.
+    (should (equal (kremvax-test--here) (make-list 2 (substring kremvax-test--my-reply 0 4))))
+    (should (eq (window-buffer) (get-buffer "*kremvax thread*")))
+    (with-current-buffer "*kremvax post*"
+      (should (looking-at-p "alice · [-0-9: ]+ · not sent yet$")))
+    (kremvax-test--reply "show" (kremvax-test--json "show-sent"))
+    (kremvax-test--wait-for-sync)
+    (with-current-buffer "*kremvax post*"
+      (should (looking-at-p "alice · [-0-9: ]+$")))))
 
 (provide 'kremvax-test)
 ;;; kremvax-test.el ends here

@@ -234,17 +234,25 @@ leaves to the front end:
   in the body. An open one stays open until you leave the thread (added
   2026-12-24; see [older-quotes.md](older-quotes.md)).
 
+- **As a tree,** with `T`: one line for each post, above the post you are
+  reading, in a window of its own (added 2026-12-24; below, under "A thread
+  as a tree").
+
 - **In a group you don't follow,** a line below the last post says that
   later posts may be missing, and that `S` looks for them: a mention
   arrives with the posts above it and nothing below (added 2026-12-24).
 
 Opening a thread marks all of it read, as `kremvax show` does (the GUI
-marks posts as they scroll into view).
+marks posts as they scroll into view). A thread out of sight, or a sync
+that nobody asked for, marks nothing: the thread is read with `show
+--peek`, and drawn again if it has no new posts. If it has, the header line
+counts them, and `g` shows them (since 2026-12-24).
 
 | Key | Does |
 |---|---|
 | `SPC` | Scroll; at the end, the next thread with unread posts, then the next group (Gnus). From Replies to you, the next unread reply, then your groups; Replies to you counts as the first group. From Likes, straight on to the first of those with something unread |
 | `DEL`, `S-SPC` | Scroll back |
+| `T` | Switch between all the posts and a tree |
 | `n`, `p` | Next, previous new post |
 | `N`, `P` | Next, previous post |
 | `^` | The post's parent |
@@ -287,6 +295,45 @@ the namesake warning in the echo area rather than replacing it with
 the sync's messages, and lets a mistaken trust be undone before your
 relays see it. The cost: "✓ via" marks for the people someone new
 trusts appear only after the next sync.
+
+### A thread as a tree
+
+```text
+ Macros vs. functions for DSLs · comp.lang.lisp · People you don't know: collapsed
+   2d  Mara Lindqvist ✓  I'm building a small DSL for describing build steps, a
+   2d  Guy Steele ✓      ├─Functions first, always. A macro only earns its keep
+   2d  Mara Lindqvist ✓  │ ├─That's the part I kept missing: a thin macro over a
+   1d  Gerry Sussman ✓   │ │ └─Exactly. And when you do test the macro, macroex
+       1 post            │ │   └─from someone you don't know: RET shows it
+   1d  Alan Kay          │ └─Counterpoint: with a lambda in every step, the dec
+ ● 1d  Guy Steele ✓      │   └─Fair, but the macro can keep that look while the
+```
+
+`T` shows a thread this way, in two windows, with one post below the tree
+(added 2026-12-24; see [tree-view.md](tree-view.md)). `kremvax-thread-view`
+holds the view that threads open in, and `T` sets it until Emacs ends.
+
+- **The tree is the thread's buffer,** drawn in another way, so what works
+  on a post in a thread works on its line. `*kremvax post*`, in
+  `kremvax-post-mode`, is drawn along with it and never runs `kremvax show`
+  itself. Its keys act on the tree and leave you where you are.
+- **The lines come from `lines`,** as those of all the posts do. Kremvax
+  gives the words: `excerpt`, and `new_subject` where the subject changes.
+  The Elisp works out only what joins the lines, from their depths.
+- **Reading uses `show --peek`,** and `mark-read` for each post shown. The
+  lists count again when you leave the thread.
+- **The tree is as high as its lines need,** up to a third. A height that
+  you gave it, by dragging the line below it, stays.
+
+The keys are those of a thread. What differs:
+
+| Key | Does |
+|---|---|
+| `n`, `p`, `N`, `P`, `^` | Go to a post as in a thread, and show it below |
+| `RET`, a click | Show the post on this line below. On the post shown, its older quotes; on a folded run, its posts as lines |
+| `SPC` | Scroll the post below; at its end, the next new post, then the next thread. On the line of another post, show that one |
+| `DEL`, `S-SPC` | Scroll the post below back |
+| `f`, `r` | Reply, with the post still above the draft. `F`, `R` and `a` give the draft both windows, as Gnus does |
 
 ### Compose
 
@@ -542,9 +589,10 @@ With `kremvax-sync-interval` set, a sync also starts that many minutes
 after the last one ended, for as long as there is a Kremvax buffer. Nobody
 asked for it, so it ends quietly: once you have paused for two seconds and
 no prompt is open, the buffers redraw, and the echo area speaks only of new
-replies, mentions and likes ("Kremvax: 1 new reply to you"). It leaves an
-open thread alone, since showing it again would mark its new posts read;
-the header line counts them, and `g` shows them. A failure shows only in
+replies, mentions and likes ("Kremvax: 1 new reply to you"). In a tree, new
+posts get a line and a dot, still unread. All the posts of a thread are left
+alone if there are new ones, since showing them would mark them read; the
+header line counts them, and `g` shows them. A failure shows only in
 the header lines. Pressing `g` while it runs makes it a sync like any other
 (added 2026-12-24; see [timed-sync.md](timed-sync.md)).
 
@@ -588,7 +636,8 @@ as a format string.
 | `kremvax-sync-after-post` | t | Sync after sending a post, deleting one, or liking one |
 | `kremvax-sync-interval` | nil | Minutes between background syncs, or nil for none (built 2026-12-24; see [timed-sync.md](timed-sync.md)) |
 | `kremvax-indent` | 2 | Columns per level in a thread |
-| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-liked`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note` |
+| `kremvax-thread-view` | `posts` | How a thread opens: `posts`, or `tree`. `T` sets it until Emacs ends (added 2026-12-24; see [tree-view.md](tree-view.md)) |
+| Faces | | `kremvax-trusted`, `-distrusted`, `-namesake`, `-new`, `-liked`, `-muted`, `-hidden`, `-quote`, `-code`, `-subject`, `-header`, `-subscribed`, `-note`, `-shown` |
 
 `--home` is used rather than `setenv`, so Emacs's own environment is
 left alone.

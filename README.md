@@ -6,12 +6,13 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha12 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha13 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with the first six of the
+muting, writing, Browse, and People), with the first seven of the
 features Kremvax has gained since: mentions, replies to you, likes, likes
-of your posts, relays that missed a post, and folding older quotes. Kremvax
-itself is alpha too, so expect changes. See [the design](docs/design/design.md).
+of your posts, relays that missed a post, folding older quotes, and a tree
+view of a thread. Kremvax itself is alpha too, so expect changes. See
+[the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -55,6 +56,14 @@ Kremvax, in Rust.
   anywhere in the post opens it, or a click on what is folded.
   Someone a post mentions shows by name, such as `@nooga ✓`, and `W`
   there copies their `npub`.
+- **A thread as a tree:** `T` in a thread switches to one line for each
+  post, above the post you are reading: who answered whom, how each post
+  starts, and a dot on the new ones. `n`, `p`, `N`, `P`, `^`, `RET` and a
+  click show a post, and `SPC` reads on through the new ones. Only the post
+  you see is marked read. The keys work in both windows. Threads you open
+  later show in the view you used last, and
+  `(setq kremvax-thread-view 'tree)` in your init file has Emacs start with
+  the tree.
 - **Likes:** a heart after a post's date says how many people like it,
   and is filled if you do. `l` likes the post at point, or takes your
   like back, and `L` says who likes it. Likes are public. Those of
