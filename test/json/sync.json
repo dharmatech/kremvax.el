@@ -1,1 +1,1 @@
-{"sent":[],"unsent":[],"relays":[{"url":"ws://127.0.0.1:7791","connected":true,"accepted":0,"received":5,"new":5,"duplicates":0,"invalid":0,"problems":[],"capped":false}]}
+{"sent":[],"unsent":[],"new_posts":5,"relays":[{"url":"ws://127.0.0.1:7791","connected":true,"accepted":0,"received":5,"new":5,"duplicates":0,"invalid":0,"problems":[],"capped":false}]}

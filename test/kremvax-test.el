@@ -8,8 +8,9 @@
 
 ;; Run with `make test'.  The tests run a stand-in for the `kremvax'
 ;; program, test/kremvax-stand-in, which prints JSON recorded from
-;; Kremvax 0.1.0-alpha.8 to 0.1.0-alpha.20 (in test/json) or written in
-;; the test.  They need neither Kremvax nor a relay.
+;; Kremvax 0.1.0-alpha.8 to 0.1.0-alpha.21 (in test/json) or written in
+;; the test.  They need neither Kremvax nor a relay.  `new_posts' was
+;; added by hand to the syncs from before alpha.21.
 
 ;;; Code:
 
@@ -235,7 +236,7 @@ Those waiting for them to end run too."
   (kremvax-test--with-stand-in
     (kremvax-test--reply "version" "" 2 "error: unexpected argument '--json' found\n")
     (let ((err (should-error (kremvax--check-version) :type 'user-error)))
-      (should (string-match-p "Kremvax 0\\.1\\.0-alpha\\.20 or later is needed" (cadr err)))
+      (should (string-match-p "Kremvax 0\\.1\\.0-alpha\\.21 or later is needed" (cadr err)))
       (should (string-match-p "unexpected argument '--json' found" (cadr err))))
     (should-not kremvax--checked-program)))
 
@@ -244,7 +245,7 @@ Those waiting for them to end run too."
     (kremvax-test--reply "version" "{\"version\":\"0.1.0-alpha.9\",\"features\":[\"json\",\"paths\"]}")
     (let ((err (should-error (kremvax--check-version) :type 'user-error)))
       (should (equal (cadr err)
-                     (format "Kremvax 0.1.0-alpha.20 or later is needed, and %s is 0.1.0-alpha.9: update Kremvax, then try again"
+                     (format "Kremvax 0.1.0-alpha.21 or later is needed, and %s is 0.1.0-alpha.9: update Kremvax, then try again"
                              (abbreviate-file-name kremvax-program)))))
     (should-not kremvax--checked-program)
     ;; Once it is updated, there is nothing to reset.
@@ -253,13 +254,13 @@ Those waiting for them to end run too."
     (should kremvax--checked-program)))
 
 (ert-deftest kremvax-test-version-later ()
-  (dolist (version '("0.1.0-alpha.20" "0.1.0-alpha.21" "0.1.0-alpha.100" "0.1.0-beta.1"
+  (dolist (version '("0.1.0-alpha.21" "0.1.0-alpha.22" "0.1.0-alpha.100" "0.1.0-beta.1"
                      "0.1.0" "0.2.0-alpha.1" "1.0.0" "named some other way"))
     (kremvax-test--with-stand-in
       (kremvax-test--reply "version" (format "{\"version\":\"%s\",\"features\":[\"json\"]}" version))
       (kremvax--check-version)
       (should kremvax--checked-program)))
-  (dolist (version '("0.1.0-alpha.2" "0.1.0-alpha.19" "0.0.9"))
+  (dolist (version '("0.1.0-alpha.2" "0.1.0-alpha.20" "0.0.9"))
     (kremvax-test--with-stand-in
       (kremvax-test--reply "version" (format "{\"version\":\"%s\",\"features\":[\"json\"]}" version))
       (should-error (kremvax--check-version) :type 'user-error))))
@@ -495,7 +496,7 @@ Those waiting for them to end run too."
                      (kremvax-subscribe "sci.math")
                      (kremvax-test--wait-for-sync))
                    '("Subscribed to sci.math; syncing to fetch its posts"
-                     "Synced: 5 new posts or updates")))
+                     "Synced: 5 new posts")))
     (should (equal (kremvax-test--calls)
                    '("--json version" "--json profile" "--json groups"
                      "--json subscribe sci.math" "--json groups"
@@ -536,34 +537,44 @@ Those waiting for them to end run too."
 
 (ert-deftest kremvax-test-sync-summary ()
   (should (equal (kremvax--sync-summary (kremvax-test--parse (kremvax-test--json "sync")))
-                 "Synced: 5 new posts or updates"))
+                 "Synced: 5 new posts"))
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse
-                   (concat "{\"sent\":[\"a\",\"b\"],\"unsent\":[{\"id\":\"c\",\"error\":\"no\"}],"
+                   (concat "{\"sent\":[\"a\",\"b\"],\"unsent\":[{\"id\":\"c\",\"error\":\"no\"}],\"new_posts\":3,"
                            "\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":2,\"new\":3},"
                            "{\"url\":\"wss://two\",\"connected\":false,\"accepted\":0,\"new\":0}]}")))
-                 "Synced: 3 new posts or updates, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
+                 "Synced: 3 new posts, 2 sent, 1 not sent, 1 relay not reached (M-x kremvax-sync-details)")))
+
+(ert-deftest kremvax-test-sync-summary-nothing-to-read ()
+  ;; A profile and a like of your post: 2 new to the relay, no post.
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse (kremvax-test--json "sync-nothing-to-read")))
+                 "Synced: nothing new to read.  1 of your posts has new likes"))
+  ;; A profile, a like and a reply.
+  (should (equal (kremvax--sync-summary
+                  (kremvax-test--parse (kremvax-test--json "sync-to-read")))
+                 "Synced: 1 new post.  1 new reply to you.  1 of your posts has new likes")))
 
 (ert-deftest kremvax-test-sync-summary-for-you ()
   ;; Four new replies and two new mentions, following no groups.
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse (kremvax-test--json "sync-replies")))
-                 "Synced: 9 new posts or updates.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
+                 "Synced: 6 new posts.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse (kremvax-test--json "sync-nothing")))
                  "Synced: nothing new.  You follow no groups, so only replies to you and likes of your posts were fetched"))
   (let ((summary (lambda (replies mentions)
                    (kremvax--sync-summary
                     (kremvax-test--parse
-                     (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":1,\"new\":5}]}"
+                     (format "{\"sent\":[\"a\"],\"unsent\":[],\"groups\":[\"comp.lang.lisp\"],\"replies\":%s,\"mentions\":%s,\"new_posts\":5,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":1,\"new\":7}]}"
                              replies mentions))))))
-    (should (equal (funcall summary "[]" "[]") "Synced: 5 new posts or updates, 1 sent"))
+    (should (equal (funcall summary "[]" "[]") "Synced: 5 new posts, 1 sent"))
     (should (equal (funcall summary "[\"b\"]" "[]")
-                   "Synced: 5 new posts or updates, 1 sent.  1 new reply to you"))
+                   "Synced: 5 new posts, 1 sent.  1 new reply to you"))
     (should (equal (funcall summary "[]" "[\"b\"]")
-                   "Synced: 5 new posts or updates, 1 sent.  1 new mention of you"))
+                   "Synced: 5 new posts, 1 sent.  1 new mention of you"))
     (should (equal (funcall summary "[\"b\",\"c\"]" "[\"d\"]")
-                   "Synced: 5 new posts or updates, 1 sent.  2 new replies to you and 1 new mention of you"))))
+                   "Synced: 5 new posts, 1 sent.  2 new replies to you and 1 new mention of you"))))
 
 (ert-deftest kremvax-test-sync ()
   (kremvax-test--with-stand-in
@@ -1230,11 +1241,274 @@ MORE, a function, may set up more replies first."
     (should (equal (kremvax--person-name (plist-get (kremvax--target) :author)) "Don Knuth"))))
 
 (ert-deftest kremvax-test-mention-hostile-name ()
-  (let ((body (kremvax--body-text
-               "Hi X, ok"
-               [((start . 3) (end . 4)
-                 (person (name . "a\e[31m\n> b") (npub . "npub1aaaaaaaaaaaaaaaaaaaaaa")))])))
+  (let ((body (kremvax--post-text
+               '((id . "1") (body . "Hi X, ok")
+                 (mentions . [((start . 3) (end . 4)
+                               (person (name . "a\e[31m\n> b")
+                                       (npub . "npub1aaaaaaaaaaaaaaaaaaaaaa")))])))))
     (should (equal body "Hi @a[31m > b, ok"))))
+
+;;;; Older quotes
+;;
+;; In show-older-quotes.json, Don Knuth's post has one, with an emoji
+;; and a control character before it; nooga's has one with a mention in
+;; it; Alan Kay's second has two, the first after a line that ends in
+;; spaces, and the second with no line saying whose words it holds.
+;; Don Knuth deleted another post that had one.
+
+(defun kremvax-test--post-lines (text)
+  "The lines of the post with TEXT in it, but its first."
+  (save-excursion
+    (kremvax-test--find text)
+    (let ((id (get-text-property (point) 'kremvax-post)))
+      (goto-char (point-min))
+      (let ((match (text-property-search-forward 'kremvax-post id t)))
+        (cdr (split-string (string-trim-right
+                            (buffer-substring-no-properties (prop-match-beginning match)
+                                                            (prop-match-end match)))
+                           "\n"))))))
+
+(defconst kremvax-test--two-folded
+  '("nooga wrote:"
+    "> Don Knuth wrote: (older quotes: RET shows them)"
+    "> Paper never crashed."
+    ""
+    "It jammed, though."
+    ""
+    "> (older quotes: RET shows them)"
+    "> And the noise."
+    ""
+    "You got used to it.")
+  "Alan Kay's second post in show-older-quotes.json, with both quotes folded.")
+
+(defconst kremvax-test--two-open
+  '("nooga wrote:"
+    "> Don Knuth wrote: (older quotes: RET hides them)  "
+    "> > Alan Kay wrote:"
+    "> > > An ADM-3A."
+    "> > > With a green screen."
+    "> > > And no lower case."
+    "> > Mine printed on paper."
+    "> Paper never crashed."
+    ""
+    "It jammed, though."
+    ""
+    "> (older quotes: RET hides them)"
+    "> > one"
+    "> > two"
+    "> > three"
+    "> > four"
+    "> And the noise."
+    ""
+    "You got used to it.")
+  "Alan Kay's second post in show-older-quotes.json, with both quotes open.")
+
+(ert-deftest kremvax-test-older-quotes ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    ;; What a post answers stays.
+    (should (equal (kremvax-test--post-lines "An ADM-3A, @nooga ✓. The")
+                   '("Grace Hopper wrote:"
+                     "> Mine was a VT220, amber, borrowed from work."
+                     "> It weighed as much as a small dog."
+                     "> The keyboard was the best part."
+                     "> I never quite returned it."
+                     ""
+                     "An ADM-3A, @nooga ✓. The arrow keys were on `h j k l`.")))
+    (should (equal (kremvax-test--post-lines "🎉")
+                   '("🎉 [1mAlan Kay wrote:"
+                     "> Grace Hopper wrote: (older quotes: RET shows them)"
+                     ">"
+                     "> An ADM-3A, @nooga ✓. The arrow keys were on `h j k l`."
+                     ""
+                     "Mine printed on paper.")))
+    ;; The mention in the older quote went with it.
+    (should (equal (kremvax-test--post-lines "Paper never crashed, ")
+                   '("Don Knuth wrote:"
+                     "> 🎉 [1mAlan Kay wrote: (older quotes: RET shows them)"
+                     ">"
+                     "> Mine printed on paper."
+                     ""
+                     "Paper never crashed, @Alan Kay ✓!")))
+    (should (equal (kremvax-test--post-lines "It jammed") kremvax-test--two-folded))
+    (should (equal (kremvax-test--post-lines "(deleted)") '("(deleted)")))
+    (should-not (string-search "nostr:" (buffer-string)))
+    (goto-char (point-min))
+    (should (equal (kremvax-test--faces "(older quotes") '(kremvax-hidden kremvax-quote)))
+    ;; The whole line of a button is the quote's, and no other line.
+    (should (equal (mapcar (lambda (line) (cddr (get-text-property 0 'kremvax-toggle line)))
+                           (split-string (progn (kremvax-test--find "It jammed")
+                                                (kremvax--post-text (kremvax--post-at-point)))
+                                         "\n" t))
+                   '(nil 0 nil nil 1 nil nil)))
+    (should (equal (length (kremvax-test--calls)) 2))))
+
+(ert-deftest kremvax-test-older-quotes-open ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    ;; From the first line of the post, where n goes.
+    (kremvax-test--find "Paper never crashed, ")
+    (goto-char (previous-single-property-change (point) 'kremvax-post))
+    (should (looking-at-p "nooga ✓ · "))
+    (kremvax-thread-toggle)
+    (should (looking-at-p "nooga ✓ · "))
+    (let ((open '("Don Knuth wrote:"
+                  "> 🎉 [1mAlan Kay wrote: (older quotes: RET hides them)"
+                  "> > Grace Hopper wrote:"
+                  "> > > Mine was a VT220, amber, borrowed from work."
+                  "> > > It weighed as much as a small dog."
+                  "> > > The keyboard was the best part."
+                  "> > > I never quite returned it."
+                  "> >"
+                  "> > An ADM-3A, @nooga ✓. The arrow keys were on `h j k l`."
+                  ">"
+                  "> Mine printed on paper."
+                  ""
+                  "Paper never crashed, @Alan Kay ✓!")))
+      (should (equal (kremvax-test--post-lines "Paper never crashed, ") open))
+      ;; The other posts are as they were.
+      (should (equal (kremvax-test--post-lines "It jammed") kremvax-test--two-folded))
+      ;; It stays open when the thread is read and drawn again.
+      (revert-buffer)
+      (should (equal (kremvax-test--post-lines "Paper never crashed, ") open)))
+    (search-forward "> > An ADM-3A, @nooga")
+    (should (equal (alist-get 'name (get-text-property (1- (point)) 'kremvax-mention)) "nooga"))
+    (kremvax-test--find "Paper never crashed, ")
+    (kremvax-thread-toggle)
+    (should (equal (length (kremvax-test--post-lines "Paper never crashed, ")) 6))
+    ;; Where nothing is folded, and nothing can be.
+    (dolist (text '("Who remembers" "I never quite returned it." "(deleted)"))
+      (kremvax-test--find text)
+      (let ((err (should-error (kremvax-thread-toggle) :type 'user-error)))
+        (should (equal (cadr err) "Nothing is folded here"))))))
+
+(ert-deftest kremvax-test-older-quotes-several ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    (let ((lines (lambda () (kremvax-test--post-lines "It jammed")))
+          (folded kremvax-test--two-folded)
+          (open kremvax-test--two-open))
+      ;; On the line of one, that one.
+      (kremvax-test--find "> (older quotes: RET shows them)")
+      (kremvax-thread-toggle)
+      (should (looking-at-p "> (older quotes: RET hides them)$"))
+      (should (equal (funcall lines) (append (seq-take folded 6) (seq-drop open 11))))
+      ;; Elsewhere, all: first the rest opens, and then they fold.
+      (kremvax-test--find "You got used to it.")
+      (kremvax-thread-toggle)
+      (should (equal (funcall lines) open))
+      (kremvax-thread-toggle)
+      (should (equal (funcall lines) folded))
+      (kremvax-thread-toggle)
+      (should (equal (funcall lines) open))
+      ;; Inside an open one, that one too, and point goes to its button.
+      (kremvax-test--find "> > > With a green")
+      (forward-char 8)
+      (kremvax-thread-toggle)
+      (should (equal (funcall lines) (append (seq-take folded 6) (seq-drop open 11))))
+      (should (looking-at-p "> Don Knuth wrote: (older quotes: RET shows them)$"))
+      (dolist (text '("> > one" "> > three"))
+        (kremvax-test--find text)
+        (kremvax-thread-toggle)
+        (should (looking-at-p "> (older quotes: RET shows them)$"))
+        (should (equal (funcall lines) folded))
+        (kremvax-thread-toggle)))))
+
+(ert-deftest kremvax-test-older-quotes-keep-the-place ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    ;; Every line of the posts: opening and folding leaves point on it,
+    ;; also below the quote, and on empty lines.
+    (let ((places 0))
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((here (get-text-property (point) 'kremvax-line)))
+          (when (and here (kremvax--older-quote-keys (kremvax--post-at-point)))
+            (forward-char (min 1 (- (line-end-position) (point))))
+            (let ((column (current-column)))
+              (dotimes (_ 2)
+                (kremvax-thread-toggle)
+                (should (equal (get-text-property (line-beginning-position) 'kremvax-line) here))
+                (should (= (current-column) column)))
+              (setq places (1+ places)))))
+        (forward-line 1))
+      (should (= places 22)))
+    ;; The window too.
+    (save-window-excursion
+      (set-window-buffer nil (current-buffer))
+      (kremvax-test--find "It jammed")
+      (set-window-start nil (point))
+      (kremvax-thread-toggle)
+      (should (looking-at-p "It jammed"))
+      (should (= (window-start) (point))))))
+
+(ert-deftest kremvax-test-older-quotes-click ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    (save-window-excursion
+      (set-window-buffer nil (current-buffer))
+      (goto-char (point-min))
+      (search-forward "🎉")
+      (search-forward "(older")
+      (should (eq (get-text-property (point) 'mouse-face) 'highlight))
+      (should (eq (key-binding [mouse-2] nil nil (point)) #'kremvax-thread-click))
+      ;; Not on the rest of the line.
+      (should-not (get-text-property (line-beginning-position) 'mouse-face))
+      (let ((click (list 'mouse-2 (list (selected-window) (point) '(0 . 0) 0 nil (point)))))
+        (goto-char (point-min))
+        (kremvax-thread-click click)
+        (should (equal (length (kremvax-test--post-lines "🎉")) 10))
+        (should (string-suffix-p "(older quotes: RET hides them)"
+                                 (buffer-substring (line-beginning-position)
+                                                   (line-end-position))))))))
+
+(ert-deftest kremvax-test-folded-lines-click ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-collapse")
+    (dolist (text '("Kaz Ito · muted: RET shows it" "muted: RET hides it"
+                    "(2 posts from people you don't know: RET shows them)"
+                    "(2 posts from people you don't know: RET hides them)"))
+      (goto-char (point-min))
+      (search-forward text)
+      (dolist (place (list (match-beginning 0) (1- (match-end 0))))
+        (should (eq (get-text-property place 'mouse-face) 'highlight))
+        (should (eq (key-binding [mouse-2] nil nil place) #'kremvax-thread-click)))
+      (kremvax-thread-toggle)
+      ;; Open it again for the next.
+      (when (string-search "hides" text)
+        (kremvax-thread-toggle)))))
+
+(ert-deftest kremvax-test-older-quotes-and-other-keys ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    ;; The line of a quote is part of its post, folded or not.
+    (dotimes (_ 2)
+      (kremvax-test--find "> (older quotes")
+      (should (equal (kremvax--person-name (plist-get (kremvax--target) :author)) "Alan Kay"))
+      (should (equal (kremvax-test--messages (kremvax-who-likes)) '("No likes yet")))
+      (kremvax-thread-toggle))))
+
+(ert-deftest kremvax-test-older-quotes-muted ()
+  (kremvax-test--with-stand-in
+    (kremvax-test--open-thread "show-older-quotes")
+    (setf (alist-get 'muted (aref (alist-get 'posts kremvax--show) 2)) t)
+    (kremvax--thread-render)
+    ;; On its first line, the muted post opens and folds; below that,
+    ;; its older quote.
+    (kremvax-test--find "Don Knuth · muted: RET shows it")
+    (kremvax-thread-toggle)
+    (should (looking-at-p "Don Knuth ✓ · .* · muted: RET hides it$"))
+    (kremvax-test--find "Mine printed on paper.")
+    (kremvax-thread-toggle)
+    (should (equal (length (kremvax-test--post-lines "🎉")) 10))
+    (kremvax-test--find "muted: RET hides it")
+    (kremvax-thread-toggle)
+    (should (looking-at-p "Don Knuth · muted: RET shows it$"))
+    ;; Shown again, its quote is still open.
+    (kremvax-thread-toggle)
+    (should (equal (length (kremvax-test--post-lines "🎉")) 10))))
+
+;;;; Moving in a thread
 
 (ert-deftest kremvax-test-thread-moving ()
   (kremvax-test--with-stand-in
@@ -1522,7 +1796,7 @@ ANSWERS is an error."
                      (kremvax-test--messages
                        (kremvax-trust-author)
                        (kremvax-test--wait-for-sync)))
-                   '("Syncing; try again when it ends" "Synced: 5 new posts or updates")))
+                   '("Syncing; try again when it ends" "Synced: 5 new posts")))
     (should (equal (seq-remove (lambda (call) (string-prefix-p "--json show" call))
                                (kremvax-test--calls))
                    '("--json version"
@@ -2213,7 +2487,7 @@ ANSWERS is an error."
     (should (equal (car (last (kremvax-test--messages
                                 (kremvax-sync)
                                 (kremvax-test--wait-for-sync))))
-                   "Synced: 9 new posts or updates.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
+                   "Synced: 6 new posts.  4 new replies to you and 2 new mentions of you.  You follow no groups, so only replies to you and likes of your posts were fetched"))
     ;; Two came in above, and point is still on the same reply.
     (with-current-buffer "*kremvax replies*"
       (should (= (length (kremvax-test--lines)) 7))
@@ -2732,19 +3006,19 @@ Return the question and the choices offered."
 (ert-deftest kremvax-test-sync-summary-likes ()
   (should (equal (kremvax--sync-summary
                   (kremvax-test--parse (kremvax-test--json "sync-likes")))
-                 "Synced: 6 new posts or updates.  1 new reply to you.  3 of your posts have new likes"))
+                 "Synced: 1 new post.  1 new reply to you.  3 of your posts have new likes"))
   (let ((summary (lambda (new likes groups)
                    (kremvax--sync-summary
                     (kremvax-test--parse
-                     (format "{\"sent\":[],\"unsent\":[],\"groups\":%s,\"replies\":[],\"mentions\":[],\"likes\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":0,\"new\":%d}]}"
+                     (format "{\"sent\":[],\"unsent\":[],\"groups\":%s,\"replies\":[],\"mentions\":[],\"new_posts\":0,\"likes\":%s,\"relays\":[{\"url\":\"wss://one\",\"connected\":true,\"accepted\":0,\"new\":%d}]}"
                              groups likes new))))))
     (should (equal (funcall summary 1 "[\"a\"]" "[\"test.kremvax\"]")
-                   "Synced: 1 new post or update.  1 of your posts has new likes"))
+                   "Synced: nothing new to read.  1 of your posts has new likes"))
     ;; A like taken back.
     (should (equal (funcall summary 1 "[]" "[\"test.kremvax\"]")
-                   "Synced: 1 new post or update"))
+                   "Synced: nothing new to read"))
     (should (equal (funcall summary 2 "[\"a\",\"b\"]" "[]")
-                   "Synced: 2 new posts or updates.  2 of your posts have new likes.  You follow no groups, so only replies to you and likes of your posts were fetched"))))
+                   "Synced: nothing new to read.  2 of your posts have new likes.  You follow no groups, so only replies to you and likes of your posts were fetched"))))
 
 ;;;; A group you don't follow
 
@@ -3103,7 +3377,7 @@ Return the question and the choices offered."
       ;; The sync that sends the post is the second, and replaces what
       ;; the first says, so both say the note.
       (should (= (length messages) 4))
-      (should (string-prefix-p "Synced: 5 new posts or updates.  @nobody and @mara " (nth 2 messages)))
+      (should (string-prefix-p "Synced: 5 new posts.  @nobody and @mara " (nth 2 messages)))
       (should (string-prefix-p "Synced: nothing new, 2 sent.  @nobody and @mara " (nth 3 messages))))
     (should-not kremvax--sync-notes)))
 
@@ -3191,7 +3465,7 @@ Return the question and the choices offered."
                        (call-interactively #'kremvax-delete-post)
                        (kremvax-test--wait-for-sync)))
                    '("Deleted your post; syncing to ask your relays to delete it"
-                     "Synced: 5 new posts or updates")))
+                     "Synced: 5 new posts")))
     (should (equal kremvax-test--questions
                    '("Delete your post \"And that is what makes restarts possible.\"? ")))
     (should (equal (seq-drop (kremvax-test--calls) 2)
@@ -3563,13 +3837,14 @@ Return the question and the choices offered."
       (should (= (window-point) (point)))
       (goto-char (window-start))
       (should (looking-at-p "Line 25\\.$"))
-      ;; A post whose text changed: its first line.
+      ;; A line that reads differently, as when you trust someone it
+      ;; mentions: the same line.
       (kremvax-test--find "Line 30.")
       (kremvax-test--reply "show" (string-replace "Line 30." "Line thirty."
                                                   (kremvax-test--long-thread)))
       (revert-buffer)
-      (should (looking-at-p "nooga · "))
-      ;; A post that is shorter now: its first line too.
+      (should (looking-at-p "Line thirty\\.$"))
+      ;; A line that is gone: the first line of its post.
       (kremvax-test--find "Line 60.")
       (kremvax-test--reply "show" (string-replace "\\nLine 60." ""
                                                   (kremvax-test--long-thread)))
@@ -3887,7 +4162,7 @@ The scan takes 0.3 seconds."
       (should (equal (kremvax--browse-header)
                      " Groups on your relays · last 30 days · scan waiting for the sync")))
     (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
-                   '("Synced: 5 new posts or updates" "Scanned your relays: 1782 new posts or profiles")))
+                   '("Synced: 5 new posts" "Scanned your relays: 1782 new posts or profiles")))
     (should (equal (kremvax-test--calls)
                    '("--json version" "--json sync" "--json browse" "--json browse"
                      "--json browse --scan" "--json browse")))))
@@ -3903,7 +4178,7 @@ The scan takes 0.3 seconds."
     (should (equal (kremvax-test--messages (kremvax-browse-scan))
                    '("Kremvax is already scanning your relays")))
     (should (equal (kremvax-test--messages (kremvax-test--wait-for-sync))
-                   '("Scanned your relays: 1782 new posts or profiles" "Synced: 5 new posts or updates")))
+                   '("Scanned your relays: 1782 new posts or profiles" "Synced: 5 new posts")))
     (should (equal (seq-filter (lambda (call) (string-match-p "sync\\|scan" call))
                                (kremvax-test--calls))
                    '("--json browse --scan" "--json sync")))))
@@ -3939,7 +4214,7 @@ The scan takes 0.3 seconds."
                      (kremvax-browse-toggle-subscription)
                      (kremvax-test--wait-for-sync))
                    '("Subscribed to alt.folklore.computers; syncing to fetch its posts"
-                     "Synced: 5 new posts or updates")))
+                     "Synced: 5 new posts")))
     (should (equal (last (kremvax-test--calls) 4)
                    '("--json subscribe alt.folklore.computers" "--json browse"
                      "--json sync" "--json browse")))
@@ -4456,7 +4731,7 @@ trusted, trusted through others, and not trusted."
                          "   Secret key   /home/carol/.local/share/kremvax/secret.key: keep a backup, and never share it"
                          "   Config       /home/carol/.config/kremvax/config.toml"
                          "   Relays       wss://nos.lol, wss://relay.primal.net"
-                         (concat "   Kremvax      0.1.0-alpha.20, "
+                         (concat "   Kremvax      0.1.0-alpha.21, "
                                  (abbreviate-file-name kremvax-program))
                          (concat "   kremvax.el   " kremvax-version)
                          "People you trust (✓), on your public trust list")))
@@ -4508,7 +4783,7 @@ trusted, trusted through others, and not trusted."
   (kremvax-test--with-stand-in
     (kremvax-test--reply "version" (kremvax-test--json "version"))
     (should (equal (kremvax-test--messages (kremvax-version))
-                   (list (format "kremvax.el %s, Kremvax 0.1.0-alpha.20, %s"
+                   (list (format "kremvax.el %s, Kremvax 0.1.0-alpha.21, %s"
                                  kremvax-version (abbreviate-file-name kremvax-program)))))
     (should (equal (kremvax-test--calls) '("--json version")))))
 
@@ -4783,14 +5058,14 @@ Batch Emacs is never idle."
       (should (equal (kremvax-test--messages
                        (kremvax-sync)
                        (kremvax-test--wait-for-sync))
-                     '("Kremvax is already syncing" "Synced: 5 new posts or updates")))
+                     '("Kremvax is already syncing" "Synced: 5 new posts")))
       ;; So does one that sends a like.
       (kremvax--timed-sync)
       (should (equal (kremvax-test--messages
                        (kremvax-sync "You like Bill Joy's post; syncing to send it")
                        (kremvax-test--wait-for-sync))
                      '("You like Bill Joy's post; syncing to send it; that starts when the sync running now ends"
-                       "Synced: 5 new posts or updates" "Synced: 5 new posts or updates")))
+                       "Synced: 5 new posts" "Synced: 5 new posts")))
       ;; The timer finds a sync running: that one will do.
       (let ((syncs (kremvax-test--syncs)))
         (kremvax-sync)
@@ -4817,7 +5092,7 @@ Batch Emacs is never idle."
       (kremvax--scan nil)
       (kremvax--timed-sync)
       (should (eq kremvax--sync-again 'quiet))
-      (should (member "Synced: 5 new posts or updates"
+      (should (member "Synced: 5 new posts"
                       (kremvax-test--messages
                         (kremvax-sync)
                         (kremvax-test--wait-for-sync)))))))

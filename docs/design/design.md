@@ -17,7 +17,7 @@ semantics. People are welcome to fork it, or to write a native Elisp
 client or a Gnus backend (`nnkremvax`).
 
 The contract it relies on is `docs/json-output.md` in the main
-repository (Kremvax 0.1.0-alpha.20 or later; 0.1.0-alpha.8 until
+repository (Kremvax 0.1.0-alpha.21 or later; 0.1.0-alpha.8 until
 2026-12-24).
 
 ## Summary
@@ -228,6 +228,12 @@ leaves to the front end:
   a tooltip. A post with no likes that count has none (added
   2026-12-24; see [likes.md](likes.md)).
 
+- **Older quotes,** a quote inside a quote of more than three lines, fold
+  into `(older quotes: RET shows them)`, on the line that says whose words
+  they are. Which ones is Kremvax's rule: `older_quotes` gives their places
+  in the body. An open one stays open until you leave the thread (added
+  2026-12-24; see [older-quotes.md](older-quotes.md)).
+
 - **In a group you don't follow,** a line below the last post says that
   later posts may be missing, and that `S` looks for them: a mention
   arrives with the posts above it and nothing below (added 2026-12-24).
@@ -242,7 +248,7 @@ marks posts as they scroll into view).
 | `n`, `p` | Next, previous new post |
 | `N`, `P` | Next, previous post |
 | `^` | The post's parent |
-| `RET` | Show a folded run or a muted post |
+| `RET` | Show a folded run, a muted post or an older quote, or fold it again. On a line with nothing folded, all the older quotes of the post. A click on what is folded does the same |
 | `A` | Everything in the thread, or back to the reading mode |
 | `f`, `r` | Reply to the post at point, with only the subject |
 | `F`, `R` | Reply to the post at point, quoting it |
@@ -260,8 +266,10 @@ marks posts as they scroll into view).
 
 After `t`, `x`, `m` or `M`, every Kremvax buffer redraws, and point
 stays on the same line of the same post, or on the post's first line
-if that line changed, and the window stays scrolled as it was (since
-2026-12-24; point used to go to the first line). When `trust` returns `namesakes`, the echo area
+if that line is gone, and the window stays scrolled as it was (since
+2026-12-24; point used to go to the first line). The lines of a body are
+numbered for this, so it also holds when an older quote above opens or
+folds. When `trust` returns `namesakes`, the echo area
 warns that someone else you trust uses the same name. `M` works
 anywhere in the thread, not only on a post. A change to your trust
 list goes to your relays at the next sync.
@@ -505,10 +513,11 @@ callback, for `sync` and `browse --scan`. One of them runs at a time:
 other runs, or a sync after posting, waits for it to end. While one
 runs, the Kremvax buffers show `Kremvax[sync]` or `Kremvax[scan]` in
 the mode line (`mode-line-process`). When a sync ends,
-the echo area says what happened ("Synced: 12 new posts or updates, 1
+the echo area says what happened ("Synced: 12 new posts, 1
 sent.  2 new replies to you.  1 of your posts has new likes", or how many
 relays weren't reached, didn't take what was sent, or caught up with what
-they had missed; with no groups followed, that only replies to you
+they had missed; "nothing new to read" when only likes, profiles or posts
+you don't see arrived; with no groups followed, that only replies to you
 and likes of your posts were fetched), the full report goes to `*kremvax sync*`
 (each relay, what it still lacks and why, and anything not sent), and the
 open Kremvax buffers redraw. When a scan ends, the echo area says how many new posts or
@@ -560,7 +569,7 @@ as a format string.
 1. Finds `kremvax-program`. If it isn't there, says how to install
    Kremvax and how to set the variable.
 2. Runs `kremvax version --json` once per session. Unless `version` is
-   0.1.0-alpha.20 or later, it stops with "Kremvax 0.1.0-alpha.20 or
+   0.1.0-alpha.21 or later, it stops with "Kremvax 0.1.0-alpha.21 or
    later is needed", and which one it found (since 2026-12-24; until
    then, 0.1.0-alpha.8 would do).
 3. Runs `profile`. `not_initialized` offers `init`, as above. `init`

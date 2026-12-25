@@ -6,12 +6,12 @@ as `comp.lang.lisp`, real nested threads, local-first reading, and
 trust that keeps one person with a thousand keys from drowning out
 everyone else.
 
-**Alpha.** Version 0.1.0-alpha11 is the whole of the first version (the
+**Alpha.** Version 0.1.0-alpha12 is the whole of the first version (the
 groups you follow, a group's threads, reading a thread, trusting and
-muting, writing, Browse, and People), with the first five of the
+muting, writing, Browse, and People), with the first six of the
 features Kremvax has gained since: mentions, replies to you, likes, likes
-of your posts, and relays that missed a post. Kremvax itself is alpha too,
-so expect changes. See [the design](docs/design/design.md).
+of your posts, relays that missed a post, and folding older quotes. Kremvax
+itself is alpha too, so expect changes. See [the design](docs/design/design.md).
 
 ![kremvax.el in Emacs: a group's threads above one of its threads](docs/screenshot.png)
 
@@ -50,6 +50,9 @@ Kremvax, in Rust.
   reading mode. Runs of posts by people you don't know fold into one
   line, a muted person's post keeps its place as one line, and the
   posts you hadn't read say `new`. Replies wrap under their own post.
+  A long quote inside a quote folds into `(older quotes: RET shows
+  them)`, so a reply to a reply doesn't bury what is new in it. `RET`
+  anywhere in the post opens it, or a click on what is folded.
   Someone a post mentions shows by name, such as `@nooga ✓`, and `W`
   there copies their `npub`.
 - **Likes:** a heart after a post's date says how many people like it,
@@ -92,6 +95,7 @@ Kremvax, in Rust.
   then on to the next group. Replies to you counts as the first one.
 - **Syncing in the background,** with `g`, when it starts, and after
   you post or like a post. You can go on reading while it syncs or scans.
+  When it ends, it says how many new posts there are to read.
   With `(setq kremvax-sync-interval 5)` in your init file, it also syncs
   every five minutes. Such a sync speaks up only when it brings new
   replies, mentions or likes for you, and only once you pause.
@@ -106,7 +110,7 @@ in its header line.
 ## What you need
 
 - **Emacs 29.1 or later.**
-- **Kremvax 0.1.0-alpha.20 or later,** for its command-line tool
+- **Kremvax 0.1.0-alpha.21 or later,** for its command-line tool
   `kremvax`. On Linux, with a 64-bit Intel or AMD computer, download
   `kremvax-VERSION-linux-x86_64.tar.gz` from Kremvax's
   [releases page](https://github.com/dharmatech/kremvax/releases),

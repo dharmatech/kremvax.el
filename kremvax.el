@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026 Eduardo Cavazos
 
 ;; Author: Eduardo Cavazos
-;; Version: 0.1.0-alpha11
+;; Version: 0.1.0-alpha12
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: comm, news
 ;; URL: https://github.com/dharmatech/kremvax.el
@@ -34,7 +34,7 @@
 ;; no Nostr code of its own: trust, reading modes and what to hide are
 ;; all decided by `kremvax', and only drawn here.
 ;;
-;; It needs Kremvax 0.1.0-alpha.20 or later.  Start with M-x kremvax.
+;; It needs Kremvax 0.1.0-alpha.21 or later.  Start with M-x kremvax.
 ;; M-x kremvax-whoami says who you are, and where your secret key is;
 ;; People (T) has the rest.  M-x kremvax-version says which versions of
 ;; kremvax.el and Kremvax are running.
@@ -144,7 +144,7 @@ not."
 (defface kremvax-subscribed '((t :inherit success))
   "Face for \"subscribed\" on the groups you follow, in Browse.")
 
-(defconst kremvax-minimum-version "0.1.0-alpha.20"
+(defconst kremvax-minimum-version "0.1.0-alpha.21"
   "The first Kremvax release this package works with.")
 
 (defconst kremvax-version (package-get-version)
@@ -659,12 +659,14 @@ beyond them is what it had missed."
   "What the sync REPORT brought, for the echo area.
 It counts the replies to you, and your posts with new likes, rather
 than naming people, since anyone can write or like a post, under any
-name.  The updates it counts are profiles, likes, and requests to
-delete a post or a like.
+name.  Of the rest, it counts only the posts there are to read.  What
+a relay counts as new is also profiles, likes, requests to delete
+something, and the posts you muted or the reading mode hides.
 OUTBOX, from `kremvax--outbox', tells which relays caught up."
   (let* ((relays (alist-get 'relays report))
          (new (seq-reduce (lambda (sum relay) (+ sum (or (alist-get 'new relay) 0)))
                           relays 0))
+         (posts (or (alist-get 'new_posts report) 0))
          (sent (length (alist-get 'sent report)))
          (unsent (length (alist-get 'unsent report)))
          (unreached (seq-count (lambda (relay) (not (alist-get 'connected relay)))
@@ -681,10 +683,9 @@ OUTBOX, from `kremvax--outbox', tells which relays caught up."
      (delq nil
            (list
             (concat "Synced: "
-                    (pcase new
-                      (0 "nothing new")
-                      (1 "1 new post or update")
-                      (_ (format "%d new posts or updates" new)))
+                    (cond ((> posts 0) (kremvax--count posts "new post"))
+                          ((> new 0) "nothing new to read")
+                          (t "nothing new"))
                     (if (> sent 0) (format ", %d sent" sent) "")
                     (if (> unsent 0) (format ", %d not sent" unsent) "")
                     (if (> unreached 0)
@@ -1443,24 +1444,38 @@ you trust is spelled out, since a lone ! would read as punctuation."
             (and (alist-get 'shares_trusted_name person)
                  (format ".  Not the %s you trust: the same name, another key" name)))))
 
-(defun kremvax--name-mentions (body mentions)
-  "BODY with the links that mention people replaced by the people's names.
-MENTIONS are a post's, from `kremvax show', in order.  They count the
-characters of BODY as it was written, so BODY must not be cleaned
-yet.  The property `kremvax-mention' of each name is the person."
-  (let ((parts nil)
+(defun kremvax--replace (body parts)
+  "BODY, a post's text, with PARTS of it replaced.
+Each part is a list: where it starts, where it ends, and the text to
+put there.  Kremvax counts the characters of BODY as it was written,
+so BODY must not be cleaned yet.  No two parts may overlap."
+  (let ((pieces nil)
         (at 0))
-    (seq-doseq (mention mentions)
-      (let ((person (alist-get 'person mention)))
-        (push (substring body at (alist-get 'start mention)) parts)
-        (push (propertize (concat (propertize "@" 'face 'kremvax-author)
-                                  (kremvax--name-in-text person))
-                          'kremvax-mention person
-                          'help-echo (kremvax--mention-help person))
-              parts)
-        (setq at (alist-get 'end mention))))
-    (push (substring body at) parts)
-    (apply #'concat (nreverse parts))))
+    (pcase-dolist (`(,start ,end ,text)
+                   (sort (copy-sequence parts) (lambda (a b) (< (car a) (car b)))))
+      (push (substring body at start) pieces)
+      (push text pieces)
+      (setq at end))
+    (push (substring body at) pieces)
+    (apply #'concat (nreverse pieces))))
+
+(defun kremvax--mention-parts (mentions)
+  "MENTIONS, a post's, from `kremvax show', as parts for `kremvax--replace'.
+Each link becomes the name of the person it mentions, whose property
+`kremvax-mention' is the person."
+  (mapcar (lambda (mention)
+            (let ((person (alist-get 'person mention)))
+              (list (alist-get 'start mention)
+                    (alist-get 'end mention)
+                    (propertize (concat (propertize "@" 'face 'kremvax-author)
+                                        (kremvax--name-in-text person))
+                                'kremvax-mention person
+                                'help-echo (kremvax--mention-help person)))))
+          mentions))
+
+(defun kremvax--name-mentions (body mentions)
+  "BODY with the links of MENTIONS replaced by the people's names."
+  (kremvax--replace body (kremvax--mention-parts mentions)))
 
 (defun kremvax--person-cell (person width)
   "Return PERSON's name and trust mark, cut or padded to WIDTH columns.
@@ -1808,8 +1823,9 @@ are remembered here, and stay new when the thread is drawn again.")
 (defvar-local kremvax--expanded nil
   "The folded lines of this thread that are open.
 Each is (run . ID) for a run of hidden posts whose first post is ID,
-or (muted . ID) for the post ID of someone you muted.  The two are
-kept apart, since the first post of a run can become a muted post.")
+or (muted . ID) for the post ID of someone you muted, or (older ID . N)
+for the older quote N of the post ID, counting from 0.  The first two
+are kept apart, since the first post of a run can become a muted post.")
 
 (defvar-local kremvax--all nil
   "Whether this thread shows every post, whatever the reading mode.")
@@ -1867,6 +1883,12 @@ They aren't shown, since that would mark them read.")
 Posts that were unread when the thread opened say new.  A run of
 posts by people you don't know may be folded into one line, and a
 muted person's post is one line too: \\<kremvax-thread-mode-map>\\[kremvax-thread-toggle] shows them.
+
+What a post quotes from the post it answers shows in full.  Older
+quotes inside that one fold away when they are long, and \\[kremvax-thread-toggle]
+anywhere in the post shows them, or folds them again.  With several in
+one post, \\[kremvax-thread-toggle] on the line of one acts on that one only.  Clicking on
+what is folded works too.
 
 The keys for trust and mutes act on the post at point and its author:
 \\[kremvax-trust-author] trusts them, \\[kremvax-distrust-author] marks them as someone you don't trust, \\[kremvax-mute-author] mutes
@@ -1960,15 +1982,98 @@ Return a hash table from post id to the new subject."
           (puthash id own changed))))
     changed))
 
-(defun kremvax--body-text (body &optional mentions)
-  "BODY, a post's text, cleaned and with faces for quotes and code.
-MENTIONS, the people it mentions, are shown by name.  A null BODY is
-a deleted post."
-  (if (null body)
+(defvar-keymap kremvax--fold-map
+  :doc "What a click does on text that opens or folds something in a thread.
+With `follow-link', \\`mouse-1' does what \\`mouse-2' does here."
+  "<mouse-2>" #'kremvax-thread-click)
+
+(defun kremvax--fold-button (text face)
+  "TEXT in FACE, to click on for what \\<kremvax-thread-mode-map>\\[kremvax-thread-toggle] does on its line."
+  (propertize text 'face face
+              'mouse-face 'highlight
+              'follow-link t
+              'keymap kremvax--fold-map))
+
+(defun kremvax--number-lines (id body)
+  "BODY, the text of the post ID, with the property `kremvax-line' on its lines.
+It is ID and the number of the line.  A line can then be found again
+after an older quote above it was opened or folded."
+  (let ((number 0))
+    (mapconcat (lambda (line)
+                 (setq number (1+ number))
+                 (propertize line 'kremvax-line (cons id number)))
+               (string-lines body nil t)
+               "")))
+
+(defun kremvax--spread (property line)
+  "Give all of LINE the value that PROPERTY has somewhere in it, if any."
+  (when-let* ((at (text-property-not-all 0 (length line) property nil line)))
+    (put-text-property 0 (length line) property
+                       (get-text-property at property line) line))
+  line)
+
+(defun kremvax--older-quote-keys (post)
+  "The older quotes of POST, as they are in `kremvax--expanded' when open."
+  (seq-map-indexed (lambda (_ n) (cons 'older (cons (alist-get 'id post) n)))
+                   (alist-get 'older_quotes post)))
+
+(defun kremvax--older-quote-part (body start end key)
+  "The part of BODY for the older quote KEY, for `kremvax--replace'.
+Kremvax says to replace BODY from START to END with a button.  If the
+quote is open, the button goes before it."
+  (let* ((open (member key kremvax--expanded))
+         (button (propertize
+                  (kremvax--fold-button
+                   (format "(older quotes: RET %s them)" (if open "hides" "shows"))
+                   'kremvax-hidden)
+                  'kremvax-toggle key))
+         ;; START is the end of the line that says whose words these
+         ;; are.  Without such a line, it is where the quote starts,
+         ;; and the button needs a line of its own above an open one.
+         (own-line (eq (string-match-p " *>" body start) start)))
+    (list start
+          (if open start end)
+          (cond ((not own-line) (concat " " button))
+                ((not open) button)
+                (t (concat button "\n"
+                           ;; The marks of the quotes around it.
+                           (car (last (split-string (substring body 0 start) "\n")))))))))
+
+(defun kremvax--post-text (post)
+  "The text of POST, to be drawn.
+Its older quotes are folded, except those open in `kremvax--expanded',
+and the people it mentions are shown by name.  The property
+`kremvax-toggle' of an older quote's lines is its key there."
+  (let ((body (alist-get 'body post))
+        (mentions (append (alist-get 'mentions post) nil))
+        (parts nil))
+    (when body
+      (setq body (kremvax--number-lines (alist-get 'id post) body))
+      (seq-mapn
+       (lambda (quote key)
+         (let ((start (alist-get 'start quote))
+               (end (alist-get 'end quote)))
+           (put-text-property start end 'kremvax-toggle key body)
+           (unless (member key kremvax--expanded)
+             (setq mentions (seq-remove (lambda (mention)
+                                          (< start (alist-get 'start mention) end))
+                                        mentions)))
+           (push (kremvax--older-quote-part body start end key) parts)))
+       (alist-get 'older_quotes post)
+       (kremvax--older-quote-keys post)))
+    (kremvax--body-text
+     (and body (kremvax--replace body (append parts (kremvax--mention-parts mentions)))))))
+
+(defun kremvax--body-text (text)
+  "TEXT, a post's, cleaned and with faces for quotes and code.
+A null TEXT is a deleted post."
+  (if (null text)
       (propertize "(deleted)" 'face 'kremvax-hidden)
     (let ((fenced nil))
       (mapconcat
        (lambda (line)
+         (kremvax--spread 'kremvax-line line)
+         (kremvax--spread 'kremvax-toggle line)
          (cond
           ((string-match-p "\\`[ \t]*```" line)
            (setq fenced (not fenced))
@@ -1984,10 +2089,8 @@ a deleted post."
                                          'kremvax-code nil line)
                  (setq start (match-end 0))))
              line)))
-       (split-string (string-trim-right
-                      (kremvax--clean (kremvax--name-mentions body mentions)))
-                     "\n")
-       "\n"))))
+       (string-lines (string-trim-right (kremvax--clean text)) nil t)
+       ""))))
 
 (defun kremvax--indent (depth &optional more)
   "Spaces for a post at DEPTH, and MORE columns."
@@ -2108,8 +2211,7 @@ TOGGLE, if non-nil, is the note for a muted post that can fold again."
         (insert (propertize (concat "Subject: " (kremvax--clean-line subject))
                             'face 'kremvax-subject)
                 "\n"))
-      (insert (kremvax--body-text (alist-get 'body post) (alist-get 'mentions post))
-              "\n\n")
+      (insert (kremvax--post-text post) "\n\n")
       (add-text-properties body-start (point)
                            (list 'line-prefix (kremvax--indent depth 2)
                                  'wrap-prefix (kremvax--indent depth 2))))
@@ -2118,7 +2220,7 @@ TOGGLE, if non-nil, is the note for a muted post that can fold again."
 (defun kremvax--insert-folded (text key depth &optional post)
   "Insert TEXT as a folded line at DEPTH, which RET opens by KEY.
 POST is the id of the post it stands for, if it stands for one."
-  (insert (propertize text 'face 'kremvax-hidden) "\n\n")
+  (insert (kremvax--fold-button text 'kremvax-hidden) "\n\n")
   (add-text-properties (- (point) (length text) 2) (point)
                        (list 'kremvax-toggle key
                              'kremvax-post post
@@ -2140,7 +2242,9 @@ CHANGED holds the subjects of the posts that change the subject."
           (kremvax--insert-post post changed))
          ((member (cons 'muted id) kremvax--expanded)
           (kremvax--insert-post post changed
-                                (propertize " · muted: RET hides it" 'face 'kremvax-muted)))
+                                (concat (propertize " · " 'face 'kremvax-muted)
+                                        (kremvax--fold-button "muted: RET hides it"
+                                                              'kremvax-muted))))
          (t
           (kremvax--insert-folded
            (concat (kremvax--person-name (alist-get 'author post)) " · muted: RET shows it")
@@ -2163,7 +2267,9 @@ CHANGED holds the subjects of the posts that change the subject."
   (let ((posts (alist-get 'posts kremvax--show))
         (changed (kremvax--changed-subjects)))
     (kremvax--redraw
-     'kremvax-post
+     ;; A line may be gone, in an older quote that was folded.  Then it
+     ;; is the line of the quote's button.
+     '(kremvax-line kremvax-toggle kremvax-post)
      (lambda ()
        (insert (propertize (or (kremvax--clean-line (alist-get 'subject kremvax--show)) "")
                            'face 'kremvax-subject)
@@ -2311,15 +2417,29 @@ and if it is `likes', to what you haven't read."
   (quit-window t))
 
 (defun kremvax-thread-toggle ()
-  "Show the folded posts on this line, or fold them again."
+  "Show what is folded on this line, or fold it again.
+That is a run of posts, a muted post, or an older quote.  Anywhere
+else in a post, show all of its older quotes, or fold them if they all
+show."
   (interactive nil kremvax-thread-mode)
-  (let ((key (get-text-property (line-beginning-position) 'kremvax-toggle)))
-    (unless key
-      (user-error "Nothing is folded on this line"))
-    (setq kremvax--expanded (if (member key kremvax--expanded)
-                                (remove key kremvax--expanded)
-                              (cons key kremvax--expanded)))
+  (let* ((here (get-text-property (line-beginning-position) 'kremvax-toggle))
+         (keys (if here
+                   (list here)
+                 (kremvax--older-quote-keys (kremvax--post-at-point)))))
+    (unless keys
+      (user-error "Nothing is folded here"))
+    (setq kremvax--expanded
+          (if (seq-every-p (lambda (key) (member key kremvax--expanded)) keys)
+              (seq-difference kremvax--expanded keys)
+            (seq-union kremvax--expanded keys)))
     (kremvax--thread-render)))
+
+(defun kremvax-thread-click (event)
+  "Show what is folded where you click, or fold it again.
+EVENT is the click."
+  (interactive "e" kremvax-thread-mode)
+  (mouse-set-point event)
+  (kremvax-thread-toggle))
 
 (defun kremvax-thread-toggle-all ()
   "Show every post in this thread, or go back to the reading mode."
@@ -3743,7 +3863,9 @@ Copies may survive on relays that don't honor the request."
   "The post at point, or an error if it is folded away or deleted."
   (let ((fold (get-text-property (line-beginning-position) 'kremvax-toggle))
         (post (kremvax--post-at-point)))
-    (cond ((and fold (not (member fold kremvax--expanded)))
+    (cond ((and fold
+                (not (eq (car fold) 'older))
+                (not (member fold kremvax--expanded)))
            (user-error "RET shows what is folded here first"))
           ((not post) (user-error "No post here"))
           ((not (alist-get 'body post)) (user-error "That post was deleted")))
